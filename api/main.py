@@ -1,7 +1,9 @@
 """Main FastAPI application with full integration"""
 from contextlib import asynccontextmanager
+from html import escape
 
 from fastapi import FastAPI, Depends, Response, HTTPException
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
@@ -314,6 +316,31 @@ async def register_product(request: RegisterProductRequest, user: Dict = Depends
     product = db.create_product(serial, tenant_id, request.product_name)
     qr_svg = generate_qr_svg(serial, tenant_id)
     return {"product": product, "qr_svg": qr_svg}
+
+
+@app.get("/verify/{tenant_id}/{serial}", response_class=HTMLResponse)
+async def verify_product_publicly(tenant_id: str, serial: str):
+    """Public read-only verification page opened by a phone camera QR scan."""
+    product = db.get_product(serial)
+    if not product or product["tenant_id"] != tenant_id:
+        return HTMLResponse(
+            "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            "<title>Product not verified</title></head><body><main><h1>Product not verified</h1>"
+            "<p>This serial number is not registered as an authentic product.</p></main></body></html>",
+            status_code=404,
+        )
+
+    product_name = escape(str(product["product_name"]))
+    safe_serial = escape(serial)
+    return HTMLResponse(
+        "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<title>Product verification</title></head><body><main><h1>Product registered</h1>"
+        f"<p><strong>Product:</strong> {product_name}</p>"
+        f"<p><strong>Serial:</strong> {safe_serial}</p>"
+        "<p>This serial is registered in the manufacturer's verification system. "
+        "This page alone cannot prove that the physical item or QR label has not been cloned.</p>"
+        "</main></body></html>"
+    )
 
 
 @app.post("/scan")
