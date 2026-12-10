@@ -11,6 +11,9 @@ environments, consistent with the TF-IDF-over-embeddings choice in rag/.
 """
 import io
 import uuid
+from urllib.parse import quote
+
+from core.config import PUBLIC_VERIFICATION_BASE_URL
 
 import qrcode
 import qrcode.image.svg
@@ -21,11 +24,11 @@ def generate_serial() -> str:
 
 
 def generate_qr_svg(serial: str, tenant_id: str) -> str:
-    """Returns the QR code as an SVG string. The encoded payload is a
-    verification URL-shaped string carrying both the serial and tenant, so
-    a scan can be validated without a separate lookup step to find which
-    tenant a serial belongs to."""
-    payload = f"verify://{tenant_id}/{serial}"
+    """Return an SVG QR code containing a browser-openable verification URL."""
+    payload = (
+        f"{PUBLIC_VERIFICATION_BASE_URL}/verify/"
+        f"{quote(tenant_id, safe='')}/{quote(serial, safe='')}"
+    )
     factory = qrcode.image.svg.SvgImage
     img = qrcode.make(payload, image_factory=factory, box_size=8, border=2)
     buffer = io.BytesIO()
