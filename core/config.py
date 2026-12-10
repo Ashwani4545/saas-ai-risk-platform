@@ -43,6 +43,11 @@ MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 # Seed a demo tenant/user only when explicitly enabled - keeps prod DBs clean.
 SEED_DEMO_DATA = os.getenv("SEED_DEMO_DATA", "true").lower() == "true"
 
+# Public origin embedded in product QR codes. Configure the HTTPS domain in production.
+PUBLIC_VERIFICATION_BASE_URL = os.getenv("PUBLIC_VERIFICATION_BASE_URL", "http://localhost:8000").rstrip("/")
+if ENV == "production" and not PUBLIC_VERIFICATION_BASE_URL.startswith("https://"):
+    raise RuntimeError("PUBLIC_VERIFICATION_BASE_URL must use HTTPS in production.")
+
 # Optional GenAI explanation feature (rag/). If no API key is set, the
 # /explain and /policy/ask endpoints still work using retrieval alone (see
 # rag/explain.py) - they just skip the generative step. This mirrors the
