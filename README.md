@@ -762,6 +762,14 @@ Authentication can be switched between API Key, JWT Token (with in-dashboard log
 
 ---
 
+## Product QR Verification
+
+Product QR codes contain a standard browser-openable URL in the form `/verify/{tenant_id}/{serial}`. Scanning with a normal phone camera opens a public, read-only verification page. The page confirms whether the serial is registered, but it does not prove that the physical item or QR label has not been cloned; use the authenticated `POST /scan` endpoint for scan-risk analysis.
+
+Set `PUBLIC_VERIFICATION_BASE_URL` to the externally reachable origin before generating production QR codes (for example, `https://verify.example.com`). Production startup rejects a non-HTTPS value. The development default is `http://localhost:8000`.
+
+---
+
 ## Configuration
 
 All configuration is via environment variables:
@@ -772,6 +780,7 @@ All configuration is via environment variables:
 | `MLFLOW_TRACKING_URI` | `sqlite:///mlflow.db` | MLflow backend store URI |
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker address(es) |
 | `API_BASE_URL` | `http://localhost:8000` | Used by the Streamlit app to reach the API |
+| `PUBLIC_VERIFICATION_BASE_URL` | `http://localhost:8000` | Public origin embedded in product QR codes; set to your HTTPS verification domain in production |
 
 In Docker Compose these are set in the `environment` blocks of each service definition.
 
