@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from api.main import app
 from product_auth.scan_service import haversine_km, compute_scan_features
+import product_auth.qr_service as qr_service
 from product_auth.qr_service import generate_serial, generate_qr_svg
 from core import db
 
@@ -34,6 +35,23 @@ class TestQRGeneration:
         assert svg.strip().startswith("<?xml")
         assert "<svg" in svg
 
+    def test_qr_encodes_public_browser_verification_url(self, monkeypatch):
+        captured = {}
+
+        class FakeImage:
+            def save(self, buffer):
+                buffer.write(b"<svg></svg>")
+
+        def fake_make(payload, **kwargs):
+            captured["payload"] = payload
+            return FakeImage()
+
+        monkeypatch.setattr(qr_service, "PUBLIC_VERIFICATION_BASE_URL", "https://verify.example.test")
+        monkeypatch.setattr(qr_service.qrcode, "make", fake_make)
+        generate_qr_svg("PRD-ABC123", "tenant_1")
+
+        assert captured["payload"] == "https://verify.example.test/verify/tenant_1/PRD-ABC123"
+
 
 class TestScanFeatures:
     def test_no_history_returns_zeroed_features(self):
@@ -62,6 +80,24 @@ class TestRegisterProductEndpoint:
         assert data["product"]["product_name"] == "Test Shoe"
         assert data["product"]["tenant_id"] == "tenant_1"
         assert "<svg" in data["qr_svg"]
+
+
+class TestPublicProductVerificationEndpoint:
+    def test_registered_product_opens_public_verification_page(self):
+        reg = client.post("/products/register", json={"product_name": "Sneaker"}, headers=AUTH_1).json()
+        serial = reg["product"]["serial"]
+
+        response = client.get(f"/verify/tenant_1/{serial}")
+
+        assert response.status_code == 200
+        assert "Product registered" in response.text
+        assert "Sneaker" in response.text
+
+    def test_unknown_serial_is_not_verified(self):
+        response = client.get("/verify/tenant_1/PRD-UNKNOWN")
+
+        assert response.status_code == 404
+        assert "Product not verified" in response.text
 
 
 class TestScanEndpoint:
