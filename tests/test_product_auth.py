@@ -319,3 +319,74 @@ class TestPersistentProductAlerts:
             headers=AUTH_1,
         )
         assert response.status_code == 422
+
+
+
+class TestProductAlertDeduplication:
+    def test_matching_active_alerts_are_coalesced_and_counted(self):
+        first = db.create_product_scan_alert(
+            tenant_id="tenant_1",
+            serial="PRD-DEDUP-001",
+            alert_type="impossible_travel",
+            severity="high",
+            risk_score=0.88,
+            message="Travel anomaly",
+            details={"speed": 950},
+            dedup_window_minutes=30,
+        )
+        second = db.create_product_scan_alert(
+            tenant_id="tenant_1",
+            serial="PRD-DEDUP-001",
+            alert_type="impossible_travel",
+            severity="critical",
+            risk_score=0.97,
+            message="Travel anomaly",
+            details={"speed": 1200},
+            dedup_window_minutes=30,
+        )
+
+        assert first["id"] == second["id"]
+        assert second["deduplicated"] is True
+        assert second["occurrence_count"] == 2
+        assert second["severity"] == "critical"
+        assert second["risk_score"] == 0.97
+        assert second["details"]["speed"] == 1200
+
+    def test_deduplication_never_crosses_tenants(self):
+        first = db.create_product_scan_alert(
+            tenant_id="tenant_1",
+            serial="PRD-DEDUP-002",
+            alert_type="high_scan_risk",
+            severity="high",
+            risk_score=0.84,
+            message="Risk",
+            details={},
+            dedup_window_minutes=30,
+        )
+        other = db.create_product_scan_alert(
+            tenant_id="tenant_2",
+            serial="PRD-DEDUP-002",
+            alert_type="high_scan_risk",
+            severity="high",
+            risk_score=0.84,
+            message="Risk",
+            details={},
+            dedup_window_minutes=30,
+        )
+        assert first["id"] != other["id"]
+        assert other["deduplicated"] is False
+
+    def test_zero_window_disables_deduplication(self):
+        args = {
+            "tenant_id": "tenant_1",
+            "serial": "PRD-DEDUP-003",
+            "alert_type": "high_scan_risk",
+            "severity": "high",
+            "risk_score": 0.84,
+            "message": "Risk",
+            "details": {},
+            "dedup_window_minutes": 0,
+        }
+        first = db.create_product_scan_alert(**args)
+        second = db.create_product_scan_alert(**args)
+        assert first["id"] != second["id"]
