@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.config import DATABASE_PATH, SEED_DEMO_DATA, PRODUCT_ALERT_DEDUP_WINDOW_MINUTES
+from core.tenancy import validate_tenant_id
 
 _lock = threading.Lock()
 
@@ -322,6 +323,7 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 
 
 def create_user(username: str, password: str, tenant_id: str, roles: List[str]) -> Dict[str, Any]:
+    tenant_id = validate_tenant_id(tenant_id)
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO tenants (tenant_id, name, created_at) VALUES (?, ?, ?) "
