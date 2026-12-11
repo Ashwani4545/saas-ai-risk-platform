@@ -28,6 +28,7 @@ def _is_postgres() -> bool:
 def _prepare_postgres_sql(query: str) -> str:
     query = query.replace("?", "%s")
     query = query.replace("BEGIN IMMEDIATE", "BEGIN")
+    query = query.replace("ADD COLUMN ", "ADD COLUMN IF NOT EXISTS ")
     query = query.replace("risk_score = MAX(risk_score, %s)", "risk_score = GREATEST(risk_score, %s)")
     return query
 
@@ -337,7 +338,7 @@ def _seed_demo_data():
             ("admin", _hash_password("admin123"), "admin", "admin,user", _now()),
         )
         conn.execute(
-            "INSERT OR IGNORE INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
+            "INSERT INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
             "VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT DO NOTHING",
             ("user1", _hash_password("user123"), "tenant_1", "user", _now()),
         )
@@ -348,7 +349,7 @@ def _seed_demo_data():
             (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict", 1000, _now()),
         )
         conn.execute(
-            "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (_hash_api_key("demo-api-key-tenant2"), "tenant_2", "read,predict,admin", 5000, _now()),
         )
@@ -685,6 +686,7 @@ def create_product_scan_alert(
                      details_json, status, created_at, updated_at,
                      occurrence_count, last_seen_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, ?)
+                RETURNING id
                 """,
                 (
                     tenant_id, serial, alert_type, severity, float(risk_score),
@@ -831,7 +833,8 @@ def claim_pending_product_alert_notifications(
                    (next_attempt_at IS NULL OR next_attempt_at <= ?))
                OR (status = 'processing' AND processing_started_at <= ?)
             ORDER BY created_at, id LIMIT ?
-            """,
+            """
+            + (" FOR UPDATE SKIP LOCKED" if _is_postgres() else ""),
             (now, stale_before, limit),
         ).fetchall()
         for row in rows:
