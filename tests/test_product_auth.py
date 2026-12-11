@@ -394,6 +394,7 @@ class TestProductAlertDeduplication:
 
 class TestProductAlertNotificationOutbox:
     def test_alert_creates_pending_notification_for_owning_tenant(self):
+        db.update_product_alert_notification_settings("tenant_1", True, "high")
         alert = db.create_product_scan_alert(
             tenant_id="tenant_1", serial="PRD-NOTIFY-001",
             alert_type="unregistered_serial", severity="critical",
@@ -407,6 +408,7 @@ class TestProductAlertNotificationOutbox:
         assert all(n["alert_id"] != alert["id"] for n in other.json()["notifications"])
 
     def test_tenant_can_set_critical_only_threshold(self):
+        db.update_product_alert_notification_settings("tenant_1", True, "high")
         changed = client.patch(
             "/products/notification-settings",
             json={"enabled": True, "min_severity": "critical"},
@@ -424,6 +426,7 @@ class TestProductAlertNotificationOutbox:
         assert all(n["alert_id"] != filtered["id"] for n in notifications)
 
     def test_notification_preferences_are_tenant_scoped(self):
+        db.update_product_alert_notification_settings("tenant_2", True, "high")
         changed = client.patch(
             "/products/notification-settings",
             json={"enabled": False, "min_severity": "high"},
