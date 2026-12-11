@@ -742,8 +742,15 @@ def mark_product_alert_notification_failed(
 
 def get_product_alert_notification_attempts(
     tenant_id: str, notification_id: int
-) -> List[Dict[str, Any]]:
+) -> Optional[List[Dict[str, Any]]]:
     with get_conn() as conn:
+        notification = conn.execute(
+            "SELECT id FROM product_alert_notification_outbox "
+            "WHERE tenant_id = ? AND id = ?",
+            (tenant_id, notification_id),
+        ).fetchone()
+        if notification is None:
+            return None
         rows = conn.execute(
             """
             SELECT id, notification_id, attempt_number, status,
