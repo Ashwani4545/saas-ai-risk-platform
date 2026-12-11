@@ -606,7 +606,6 @@ def update_product_scan_alert_status(
         ).fetchone()
     result = dict(row)
     result["details"] = json.loads(result.pop("details_json"))
-    _upsert_alert_notification(tenant_id, result)
     return result
 
 
