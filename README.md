@@ -578,12 +578,17 @@ Tokens expire after **30 minutes**. Rate limit: **1 000 requests / minute**.
 
 ### 2. API Key (recommended for services)
 
-Two demo keys are pre-populated:
+Two demo keys are pre-populated for local development:
 
 | Key | Tenant | Permissions |
 |---|---|---|
 | `demo-api-key-tenant1` | tenant_1 | read, predict |
 | `demo-api-key-tenant2` | tenant_2 | read, predict, admin |
+
+New API keys are stored as SHA-256 lookup digests rather than recoverable plaintext.
+Because generated keys contain 256 bits of randomness, a fast one-way digest is
+appropriate for lookup. Existing plaintext keys are migrated to digests the first
+time they are successfully used; clients continue using the original key value.
 
 ```bash
 curl -X POST http://localhost:8000/predict \
