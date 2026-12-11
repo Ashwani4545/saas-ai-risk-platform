@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from api.main import app
 from product_auth.scan_service import haversine_km, compute_scan_features
 import product_auth.qr_service as qr_service
-from product_auth.qr_service import generate_serial, generate_qr_svg
+from product_auth.qr_service import generate_serial, generate_qr_svg, sign_product_identity
 from core import db
 
 client = TestClient(app)
@@ -50,7 +50,10 @@ class TestQRGeneration:
         monkeypatch.setattr(qr_service.qrcode, "make", fake_make)
         generate_qr_svg("PRD-ABC123", "tenant_1")
 
-        assert captured["payload"] == "https://verify.example.test/verify/tenant_1/PRD-ABC123"
+        assert captured["payload"] == (
+            "https://verify.example.test/verify/tenant_1/PRD-ABC123"
+            f"?sig={sign_product_identity('PRD-ABC123', 'tenant_1')}"
+        )
 
 
 class TestScanFeatures:
@@ -87,17 +90,35 @@ class TestPublicProductVerificationEndpoint:
         reg = client.post("/products/register", json={"product_name": "Sneaker"}, headers=AUTH_1).json()
         serial = reg["product"]["serial"]
 
-        response = client.get(f"/verify/tenant_1/{serial}")
+        response = client.get(f"/verify/tenant_1/{serial}", params={"sig": sign_product_identity(serial, "tenant_1")})
 
         assert response.status_code == 200
         assert "Product registered" in response.text
         assert "Sneaker" in response.text
 
     def test_unknown_serial_is_not_verified(self):
-        response = client.get("/verify/tenant_1/PRD-UNKNOWN")
+        response = client.get(
+            "/verify/tenant_1/PRD-UNKNOWN",
+            params={"sig": sign_product_identity("PRD-UNKNOWN", "tenant_1")},
+        )
 
         assert response.status_code == 404
         assert "Product not verified" in response.text
+
+
+    def test_public_verification_requires_valid_signature(self):
+        reg = client.post("/products/register", json={"product_name": "Signed Watch"}, headers=AUTH_1).json()
+        serial = reg["product"]["serial"]
+        signature = sign_product_identity(serial, "tenant_1")
+
+        valid = client.get(f"/verify/tenant_1/{serial}", params={"sig": signature})
+        missing = client.get(f"/verify/tenant_1/{serial}")
+        tampered = client.get(f"/verify/tenant_1/{serial}", params={"sig": "0" * 64})
+
+        assert valid.status_code == 200
+        assert "Product registered" in valid.text
+        assert missing.status_code == 404
+        assert tampered.status_code == 404
 
 
 class TestScanEndpoint:
