@@ -906,3 +906,16 @@ The default is enabled with a `high` severity threshold. Tenant scope is always 
 The durable outbox can be processed by a separate worker. Configure SMTP at the deployment level (never in tenant-controlled webhook/host fields): `SMTP_HOST`, `SMTP_PORT` (default `587`), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` (default `true`), and optional `SMTP_TIMEOUT_SECONDS` (default `10`). Tenants set only their destination address through `PATCH /products/notification-settings` using `email_recipient`; the address is visible only to that tenant.
 
 Run the worker in a separate process with `python -m notifications.worker`. It claims due events, sends email, records each delivery attempt in a tenant-scoped history endpoint, retries failures with exponential backoff (1, 2, 4, 8 minutes, then terminal failure on attempt 5), and reclaims work left in `processing` after a five-minute lease. The worker is safe to run separately from API processes. Delivery is at-least-once: a process crash after SMTP accepts a message but before the database records success can cause a duplicate on retry. Events without a tenant recipient or without SMTP configuration are retried and eventually marked failed. Never commit SMTP credentials to the repository.
+
+
+### Configurable API-key quotas and shared Redis rate limiting
+
+Each API key's persisted `rate_limit` is now enforced as its own requests-per-minute quota. API keys are isolated by tenant and a non-secret fingerprint derived from the stored one-way digest; the raw key is never used as a Redis key. JWT callers retain a 300 requests/minute per-tenant-and-client-IP limit.
+
+- Local single-process development: `RATE_LIMIT_BACKEND=memory` (default).
+- Multi-instance/Docker deployment: `RATE_LIMIT_BACKEND=redis` and `REDIS_URL=redis://redis:6379/0`.
+- Docker Compose starts a persistent Redis 7 service and configures the API to use it.
+- Redis uses an atomic `INCR` + `EXPIRE` operation with aligned 60-second windows, so multiple API workers share the same counter. This is a fixed-window algorithm; a boundary can permit a short burst across adjacent windows.
+- If Redis is selected but unavailable, requests fail with HTTP 503 rather than silently using per-process counters. HTTP 429 responses include `Retry-After: 60`.
+
+Set an API key's quota when creating it via the existing `rate_limit` argument; rotation preserves that quota. The default for newly generated keys is 1,000 requests/minute.
