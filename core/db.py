@@ -43,6 +43,10 @@ class _PostgresConnection:
         self._connection = connection
 
     def execute(self, query, params=()):
+        # psycopg starts a transaction on the first statement; SELECT 1 is the
+        # PostgreSQL equivalent of SQLite's explicit BEGIN IMMEDIATE boundary.
+        if query.strip().upper() == "BEGIN IMMEDIATE":
+            query = "SELECT 1"
         return self._connection.execute(_prepare_postgres_sql(query), params)
 
     def executescript(self, script):
@@ -351,7 +355,7 @@ def _seed_demo_data():
         conn.execute(
             "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict", 1000, _now()),
+            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict,write", 1000, _now()),
         )
         conn.execute(
             "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
