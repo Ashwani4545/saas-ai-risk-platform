@@ -598,3 +598,50 @@ class TestAPIKeyHashing:
 
         assert migrated is not None
         assert plaintext is None
+
+
+class TestAPIKeyLifecycle:
+    def test_admin_can_list_only_metadata_for_own_tenant(self):
+        created = client.post("/auth/api-key", headers=AUTH_1)
+        assert created.status_code == 403
+        # Demo tenant keys do not have admin permissions; use a tenant-local
+        # admin API key to exercise the management endpoints.
+        admin_key = db.create_api_key("tenant_1", ["admin"])
+        headers = {"X-API-Key": admin_key}
+        own = client.get("/auth/api-keys", headers=headers)
+        assert own.status_code == 200
+        assert own.json()["tenant_id"] == "tenant_1"
+        assert own.json()["api_keys"]
+        assert all("api_key" not in item for item in own.json()["api_keys"])
+        assert all("sha256$" not in str(item) for item in own.json()["api_keys"])
+
+    def test_revoked_key_is_rejected_and_tenant_isolation_holds(self):
+        key = db.create_api_key("tenant_1", ["admin"])
+        fingerprint = db._api_key_fingerprint(db._hash_api_key(key))
+        admin_headers = {"X-API-Key": key}
+        revoked = client.delete(f"/auth/api-keys/{fingerprint}", headers=admin_headers)
+        assert revoked.status_code == 200
+        assert client.get("/auth/api-keys", headers=admin_headers).status_code == 401
+
+        other_admin = db.create_api_key("tenant_2", ["admin"])
+        other = client.delete(
+            f"/auth/api-keys/{fingerprint}", headers={"X-API-Key": other_admin}
+        )
+        assert other.status_code == 404
+
+    def test_rotation_revokes_old_key_and_preserves_permissions(self):
+        old_key = db.create_api_key("tenant_1", ["admin", "read"])
+        fingerprint = db._api_key_fingerprint(db._hash_api_key(old_key))
+        response = client.post(
+            f"/auth/api-keys/{fingerprint}/rotate", headers={"X-API-Key": old_key}
+        )
+        assert response.status_code == 200
+        replacement = response.json()["api_key"]
+        assert replacement != old_key
+        assert client.get("/auth/api-keys", headers={"X-API-Key": old_key}).status_code == 401
+        listed = client.get(
+            "/auth/api-keys", headers={"X-API-Key": replacement}
+        )
+        assert listed.status_code == 200
+        active = [item for item in listed.json()["api_keys"] if item["status"] == "active"]
+        assert any(item["permissions"] == ["admin", "read"] for item in active)
