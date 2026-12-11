@@ -12,6 +12,7 @@ services:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
       - RATE_LIMIT_BACKEND=redis
       - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=postgresql://risk_platform:${POSTGRES_PASSWORD:-risk_platform_dev}@postgres:5432/risk_platform
     volumes:
       - ./data:/app/data
       - ./models:/app/models
@@ -20,12 +21,27 @@ services:
         condition: service_started
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
       timeout: 10s
       retries: 3
 
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: risk_platform
+      POSTGRES_USER: risk_platform
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-risk_platform_dev}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U risk_platform -d risk_platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
@@ -106,6 +122,7 @@ services:
 
 volumes:
   redis_data:
+  postgres_data:
 
 networks:
   default:

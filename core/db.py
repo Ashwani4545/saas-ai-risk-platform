@@ -15,36 +15,90 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from core.config import DATABASE_PATH, SEED_DEMO_DATA, PRODUCT_ALERT_DEDUP_WINDOW_MINUTES
+from core.config import DATABASE_PATH, DATABASE_URL, SEED_DEMO_DATA, PRODUCT_ALERT_DEDUP_WINDOW_MINUTES
 from core.tenancy import validate_tenant_id
 
 _lock = threading.Lock()
 
 
-def _connect() -> sqlite3.Connection:
+def _is_postgres() -> bool:
+    return DATABASE_URL.startswith(("postgresql://", "postgres://"))
+
+
+def _prepare_postgres_schema(schema_sql: str) -> str:
+    """Convert SQLite identity columns to PostgreSQL identity sequences."""
+    return schema_sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+
+
+def _prepare_postgres_sql(query: str) -> str:
+    query = query.replace("?", "%s")
+    query = query.replace("BEGIN IMMEDIATE", "BEGIN")
+    query = query.replace("ADD COLUMN ", "ADD COLUMN IF NOT EXISTS ")
+    query = query.replace("risk_score = MAX(risk_score, %s)", "risk_score = GREATEST(risk_score, %s)")
+    return query
+
+
+class _PostgresConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, query, params=()):
+        return self._connection.execute(_prepare_postgres_sql(query), params)
+
+    def executescript(self, script):
+        for statement in script.split(";"):
+            statement = statement.strip()
+            if statement:
+                self.execute(statement)
+
+    def commit(self):
+        self._connection.commit()
+
+    def close(self):
+        self._connection.close()
+
+
+def _connect():
+    if _is_postgres():
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:
+            raise RuntimeError("PostgreSQL DATABASE_URL requires psycopg. Install project requirements.") from exc
+        return _PostgresConnection(
+            psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=5)
+        )
     os.makedirs(os.path.dirname(DATABASE_PATH) or ".", exist_ok=True)
-    conn = sqlite3.connect(DATABASE_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DATABASE_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
 @contextmanager
 def get_conn():
-    with _lock:
+    if _is_postgres():
         conn = _connect()
         try:
             yield conn
             conn.commit()
         finally:
             conn.close()
+    else:
+        with _lock:
+            conn = _connect()
+            try:
+                yield conn
+                conn.commit()
+            finally:
+                conn.close()
 
 
 def init_db():
     """Create tables if they don't exist, and seed demo data once."""
     with get_conn() as conn:
-        conn.executescript(
-            """
+        schema_sql = """
             CREATE TABLE IF NOT EXISTS tenants (
                 tenant_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -189,17 +243,26 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_scanned_at
                 ON scan_events(tenant_id, serial, scanned_at);
             """
-        )
+        if _is_postgres():
+            schema_sql = _prepare_postgres_schema(schema_sql)
+        conn.executescript(schema_sql)
 
-        api_key_columns = {
-            row["name"] for row in conn.execute("PRAGMA table_info(api_keys)")
-        }
+        def _columns(table_name):
+            if _is_postgres():
+                rows = conn.execute(
+                    "SELECT column_name AS name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = ?",
+                    (table_name,),
+                ).fetchall()
+            else:
+                rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+            return {row["name"] for row in rows}
+
+        api_key_columns = _columns("api_keys")
         if "revoked_at" not in api_key_columns:
             conn.execute("ALTER TABLE api_keys ADD COLUMN revoked_at TEXT")
 
-        alert_columns = {
-            row["name"] for row in conn.execute("PRAGMA table_info(product_scan_alerts)")
-        }
+        alert_columns = _columns("product_scan_alerts")
         if "occurrence_count" not in alert_columns:
             conn.execute(
                 "ALTER TABLE product_scan_alerts "
@@ -214,21 +277,13 @@ def init_db():
                 "WHERE last_seen_at IS NULL"
             )
 
-        settings_columns = {
-            row["name"] for row in conn.execute(
-                "PRAGMA table_info(product_alert_notification_settings)"
-            )
-        }
+        settings_columns = _columns("product_alert_notification_settings")
         if "email_recipient" not in settings_columns:
             conn.execute(
                 "ALTER TABLE product_alert_notification_settings ADD COLUMN email_recipient TEXT"
             )
 
-        outbox_columns = {
-            row["name"] for row in conn.execute(
-                "PRAGMA table_info(product_alert_notification_outbox)"
-            )
-        }
+        outbox_columns = _columns("product_alert_notification_outbox")
         for column, definition in {
             "next_attempt_at": "TEXT",
             "last_error": "TEXT",
@@ -278,29 +333,29 @@ def _seed_demo_data():
 
         for tenant_id, name in [("admin", "Admin"), ("tenant_1", "Demo Tenant 1"), ("tenant_2", "Demo Tenant 2")]:
             conn.execute(
-                "INSERT OR IGNORE INTO tenants (tenant_id, name, created_at) VALUES (?, ?, ?)",
+                "INSERT INTO tenants (tenant_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                 (tenant_id, name, _now()),
             )
 
         conn.execute(
-            "INSERT OR IGNORE INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
-            "VALUES (?, ?, ?, ?, 1, ?)",
+            "INSERT INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT DO NOTHING",
             ("admin", _hash_password("admin123"), "admin", "admin,user", _now()),
         )
         conn.execute(
-            "INSERT OR IGNORE INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
-            "VALUES (?, ?, ?, ?, 1, ?)",
+            "INSERT INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT DO NOTHING",
             ("user1", _hash_password("user123"), "tenant_1", "user", _now()),
         )
 
         conn.execute(
-            "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict", 1000, _now()),
         )
         conn.execute(
-            "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (_hash_api_key("demo-api-key-tenant2"), "tenant_2", "read,predict,admin", 5000, _now()),
         )
 
@@ -636,6 +691,7 @@ def create_product_scan_alert(
                      details_json, status, created_at, updated_at,
                      occurrence_count, last_seen_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, ?)
+                RETURNING id
                 """,
                 (
                     tenant_id, serial, alert_type, severity, float(risk_score),
@@ -644,7 +700,7 @@ def create_product_scan_alert(
             )
             row = conn.execute(
                 "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
-                (cursor.lastrowid, tenant_id),
+                (cursor.fetchone()["id"], tenant_id),
             ).fetchone()
             result = dict(row)
             result["deduplicated"] = False
@@ -782,7 +838,8 @@ def claim_pending_product_alert_notifications(
                    (next_attempt_at IS NULL OR next_attempt_at <= ?))
                OR (status = 'processing' AND processing_started_at <= ?)
             ORDER BY created_at, id LIMIT ?
-            """,
+            """
+            + (" FOR UPDATE SKIP LOCKED" if _is_postgres() else ""),
             (now, stale_before, limit),
         ).fetchall()
         for row in rows:
@@ -818,12 +875,13 @@ def claim_pending_product_alert_notifications(
                 INSERT INTO product_alert_notification_attempts
                     (notification_id, tenant_id, attempt_number, status, started_at)
                 VALUES (?, ?, ?, 'processing', ?)
+                RETURNING id
                 """,
                 (row["id"], row["tenant_id"], attempt_number, now),
             )
             item = dict(row)
             item["attempts"] = attempt_number
-            item["attempt_id"] = attempt_cursor.lastrowid
+            item["attempt_id"] = attempt_cursor.fetchone()["id"]
             item["payload"] = json.loads(item.pop("payload_json"))
             settings = conn.execute(
                 "SELECT email_recipient FROM product_alert_notification_settings "
