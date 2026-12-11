@@ -107,7 +107,22 @@ def _now() -> str:
 
 
 def _hash_password(password: str) -> str:
-    return hashlib.sha256(password.encode()).hexdigest()
+    """Hash passwords with salted PBKDF2-HMAC-SHA256."""
+    iterations = 600_000
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt), iterations
+    ).hex()
+    return "pbkdf2_sha256$" + str(iterations) + "$" + salt + "$" + digest
+
+
+def update_user_password_hash(username: str, password_hash: str) -> None:
+    """Persist a newly generated password hash for a user."""
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE username = ?",
+            (password_hash, username),
+        )
 
 
 def _seed_demo_data():
@@ -156,7 +171,25 @@ def get_user(username: str) -> Optional[Dict[str, Any]]:
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
-    return _hash_password(plain_password) == password_hash
+    """Verify PBKDF2 hashes and legacy SHA-256 hashes during migration."""
+    if password_hash.startswith("pbkdf2_sha256$"):
+        try:
+            scheme, iterations_text, salt, expected = password_hash.split("$", 3)
+            iterations = int(iterations_text)
+            if scheme != "pbkdf2_sha256" or not 100_000 <= iterations <= 2_000_000:
+                return False
+            actual = hashlib.pbkdf2_hmac(
+                "sha256", plain_password.encode("utf-8"), bytes.fromhex(salt), iterations
+            ).hex()
+            return secrets.compare_digest(actual, expected)
+        except (ValueError, TypeError):
+            return False
+
+    # Existing accounts are upgraded on their next successful login.
+    if len(password_hash) == 64:
+        legacy = hashlib.sha256(plain_password.encode("utf-8")).hexdigest()
+        return secrets.compare_digest(legacy, password_hash)
+    return False
 
 
 def create_user(username: str, password: str, tenant_id: str, roles: List[str]) -> Dict[str, Any]:
