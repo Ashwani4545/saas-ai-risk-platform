@@ -52,3 +52,26 @@ class TestTrainingMetrics:
 
         for version in ("model_A", "model_B"):
             assert 0.5 <= metrics[version]["auc"] <= 1.0, "model should beat random guessing"
+
+
+class TestTenantModelIsolation:
+    def test_tenant_model_artifacts_are_separate(self, tmp_path, monkeypatch):
+        import pandas as pd
+        import models.risk_model as risk_model
+
+        monkeypatch.setattr(risk_model, "MODEL_DIR", str(tmp_path))
+        rows = []
+        for tenant_id in ("tenant_1", "tenant_2"):
+            for index in range(100):
+                rows.append({"tenant_id": tenant_id, "recency": float(index % 20), "frequency": float(index % 8 + 1), "monetary": float(index * 10 + 100), "account_age_days": int(index + 30), "num_transactions": int(index % 30 + 1), "avg_transaction_amount": float(index + 5), "num_disputes": int(index % 3), "credit_score": float(600 + index % 200), "risk_label": int(index % 2)})
+        risk_model.train_and_save_models(training_frame=pd.DataFrame(rows), tenant_id="tenant_1")
+        tenant_one = tmp_path / "tenants" / "tenant_1"
+        assert (tenant_one / "model_A.joblib").exists()
+        assert (tenant_one / "model_B.joblib").exists()
+        assert (tenant_one / "metrics.json").exists()
+        assert not (tmp_path / "tenants" / "tenant_2").exists()
+        assert not (tmp_path / "model_A.joblib").exists()
+
+    def test_tenant_model_cache_key_includes_tenant(self):
+        from models.risk_model import RiskModel
+        assert RiskModel("model_A")._model_dir() != RiskModel("model_A", "tenant_1")._model_dir()
