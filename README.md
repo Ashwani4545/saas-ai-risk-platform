@@ -893,3 +893,10 @@ The platform stores notification events in a durable SQLite outbox when a fraud 
 - `GET /products/notifications?status=pending&limit=50` — inspect queued events (`pending`, `sent`, or `failed`).
 
 The default is enabled with a `high` severity threshold. Tenant scope is always taken from authentication. Repeated scans that deduplicate into an existing alert refresh its pending outbox payload rather than creating a separate queue item. This release provides durable queueing and inspection only; it does not send email or webhooks. A delivery worker/provider, retry policy, and SSRF-safe webhook configuration must be added before external delivery is enabled.
+
+
+### Email delivery worker and retries
+
+The durable outbox can be processed by a separate worker. Configure SMTP at the deployment level (never in tenant-controlled webhook/host fields): `SMTP_HOST`, `SMTP_PORT` (default `587`), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` (default `true`), and optional `SMTP_TIMEOUT_SECONDS` (default `10`). Tenants set only their destination address through `PATCH /products/notification-settings` using `email_recipient`; the address is visible only to that tenant.
+
+Run the worker in a separate process with `python -m notifications.worker`. It claims due events, sends email, records delivery attempts, retries failures with exponential backoff (1, 2, 4, 8 minutes, then terminal failure on attempt 5), and reclaims work left in `processing` after a five-minute lease. The worker is safe to run separately from API processes. Delivery is at-least-once: a process crash after SMTP accepts a message but before the database records success can cause a duplicate on retry. Events without a tenant recipient or without SMTP configuration are retried and eventually marked failed. Never commit SMTP credentials to the repository.
