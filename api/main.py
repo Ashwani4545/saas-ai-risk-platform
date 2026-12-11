@@ -37,11 +37,7 @@ from auth.security import (
     create_access_token,
     generate_api_key,
     require_role,
-<<<<<<< HEAD
     require_permission_and_rate_limit,
-=======
-    require_api_permission,
->>>>>>> origin/main
 )
 
 @asynccontextmanager
@@ -265,11 +261,7 @@ def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.nda
 
 
 @app.post("/predict", response_model=PredictResponse)
-<<<<<<< HEAD
 async def predict(body: PredictRequest, user: Dict = Depends(require_permission_and_rate_limit("predict"))):
-=======
-async def predict(body: PredictRequest, user: Dict = Depends(require_api_permission("predict"))):
->>>>>>> origin/main
     """Make a risk prediction for a customer. A/B tests model version.
     tenant_id always comes from the authenticated principal, never a header."""
     start_time = time.time()
@@ -319,11 +311,7 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_api_permiss
 
 
 @app.post("/predict/batch")
-<<<<<<< HEAD
 async def predict_batch(user_ids: List[int], user: Dict = Depends(require_permission_and_rate_limit("predict"))):
-=======
-async def predict_batch(user_ids: List[int], user: Dict = Depends(require_api_permission("predict"))):
->>>>>>> origin/main
     results = []
     for user_id in user_ids:
         body = PredictRequest(user_id=user_id)
@@ -333,11 +321,7 @@ async def predict_batch(user_ids: List[int], user: Dict = Depends(require_api_pe
 
 
 @app.post("/similar-customers")
-<<<<<<< HEAD
 async def find_similar_customers(request: SimilarCustomersRequest, user: Dict = Depends(require_permission_and_rate_limit("predict"))):
-=======
-async def find_similar_customers(request: SimilarCustomersRequest, user: Dict = Depends(require_api_permission("predict"))):
->>>>>>> origin/main
     tenant_id = user["tenant_id"]
     feature_store = get_feature_store()
     vector_store = get_vector_store(tenant_id)
@@ -354,11 +338,7 @@ async def find_similar_customers(request: SimilarCustomersRequest, user: Dict = 
 
 
 @app.post("/ab/outcome")
-<<<<<<< HEAD
 async def record_ab_test_outcome(request: ABOutcomeRequest, user: Dict = Depends(require_permission_and_rate_limit("write"))):
-=======
-async def record_ab_test_outcome(request: ABOutcomeRequest, user: Dict = Depends(require_api_permission("predict"))):
->>>>>>> origin/main
     record_ab_outcome(request.model_version, request.outcome)
     log_ab_result(request.user_id, request.model_version, request.outcome)
     get_kafka_producer().send_ab_result_event(
@@ -368,11 +348,7 @@ async def record_ab_test_outcome(request: ABOutcomeRequest, user: Dict = Depends
 
 
 @app.get("/ab/stats")
-<<<<<<< HEAD
 async def get_ab_stats(user: Dict = Depends(require_permission_and_rate_limit("read"))):
-=======
-async def get_ab_stats(user: Dict = Depends(require_api_permission("read"))):
->>>>>>> origin/main
     import pandas as pd
 
     try:
@@ -388,32 +364,20 @@ async def get_ab_stats(user: Dict = Depends(require_api_permission("read"))):
 
 
 @app.get("/predictions/recent")
-<<<<<<< HEAD
 async def get_recent_predictions(user: Dict = Depends(require_permission_and_rate_limit("read"))):
-=======
-async def get_recent_predictions(user: Dict = Depends(require_api_permission("read"))):
->>>>>>> origin/main
     """Recent predictions for the caller's own tenant only."""
     return {"predictions": db.get_predictions_for_tenant(user["tenant_id"], limit=50)}
 
 
 @app.get("/features/{customer_id}")
-<<<<<<< HEAD
 async def get_customer_features(customer_id: int, user: Dict = Depends(require_permission_and_rate_limit("read"))):
-=======
-async def get_customer_features(customer_id: int, user: Dict = Depends(require_api_permission("read"))):
->>>>>>> origin/main
     feature_store = get_feature_store()
     features = feature_store.get_features(customer_id, user["tenant_id"])
     return {"customer_id": customer_id, "features": features}
 
 
 @app.post("/explain")
-<<<<<<< HEAD
 async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(require_permission_and_rate_limit("predict"))):
-=======
-async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(require_api_permission("predict"))):
->>>>>>> origin/main
     """Natural-language explanation for a customer's risk classification,
     grounded in retrieved underwriting policy (RAG). Works with or without
     an LLM configured - see rag/explain.py for the fallback behavior."""
@@ -444,11 +408,7 @@ async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(re
 
 
 @app.post("/policy/ask")
-<<<<<<< HEAD
 async def ask_policy_question(request: PolicyQuestionRequest, user: Dict = Depends(require_permission_and_rate_limit("predict"))):
-=======
-async def ask_policy_question(request: PolicyQuestionRequest, user: Dict = Depends(require_api_permission("read"))):
->>>>>>> origin/main
     """General RAG Q&A over the underwriting policy knowledge base - no
     customer data involved, so it's not tenant-scoped beyond requiring auth."""
     return await answer_policy_question(request.question)
@@ -461,11 +421,7 @@ async def ask_policy_question(request: PolicyQuestionRequest, user: Dict = Depen
 
 
 @app.post("/products/register")
-<<<<<<< HEAD
 async def register_product(request: RegisterProductRequest, user: Dict = Depends(require_permission_and_rate_limit("write"))):
-=======
-async def register_product(request: RegisterProductRequest, user: Dict = Depends(require_api_permission("predict"))):
->>>>>>> origin/main
     tenant_id = user["tenant_id"]
     serial = generate_serial()
     product = db.create_product(serial, tenant_id, request.product_name)
@@ -507,11 +463,7 @@ async def verify_product_publicly(tenant_id: str, serial: str, sig: Optional[str
 
 
 @app.post("/scan")
-<<<<<<< HEAD
 async def scan_product(request: ScanRequest, user: Dict = Depends(require_permission_and_rate_limit("write"))):
-=======
-async def scan_product(request: ScanRequest, user: Dict = Depends(require_api_permission("predict"))):
->>>>>>> origin/main
     """Record a scan and return a fraud-risk assessment, grounded in
     authenticity policy via the same RAG explainer used for credit risk."""
     tenant_id = user["tenant_id"]
@@ -605,11 +557,7 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(require_api_pe
 
 
 @app.get("/products/{serial}/history")
-<<<<<<< HEAD
 async def get_product_scan_history(serial: str, user: Dict = Depends(require_permission_and_rate_limit("read"))):
-=======
-async def get_product_scan_history(serial: str, user: Dict = Depends(require_api_permission("read"))):
->>>>>>> origin/main
     tenant_id = user["tenant_id"]
     product = db.get_product(serial)
     if not product or product["tenant_id"] != tenant_id:
@@ -621,11 +569,7 @@ async def get_product_scan_history(serial: str, user: Dict = Depends(require_api
 async def get_tenant_scan_analytics(
     window_hours: int = Query(default=24, ge=1, le=720),
     limit: int = Query(default=20, ge=1, le=100),
-<<<<<<< HEAD
     user: Dict = Depends(require_permission_and_rate_limit("read")),
-=======
-    user: Dict = Depends(require_api_permission("read")),
->>>>>>> origin/main
 ):
     """Return scan activity for the authenticated tenant only."""
     return db.get_scan_analytics(user["tenant_id"], window_hours=window_hours, limit=limit)
@@ -635,11 +579,7 @@ async def get_tenant_scan_analytics(
 async def list_product_alerts(
     status: Optional[str] = Query(default=None, pattern="^(open|acknowledged|resolved)$"),
     limit: int = Query(default=50, ge=1, le=100),
-<<<<<<< HEAD
     user: Dict = Depends(require_permission_and_rate_limit("read")),
-=======
-    user: Dict = Depends(require_api_permission("read")),
->>>>>>> origin/main
 ):
     """List persistent fraud alerts belonging to the authenticated tenant."""
     return {
@@ -653,11 +593,7 @@ async def list_product_alerts(
 async def update_product_alert_status(
     alert_id: int,
     request: ProductAlertStatusRequest,
-<<<<<<< HEAD
     user: Dict = Depends(require_permission_and_rate_limit("write")),
-=======
-    user: Dict = Depends(require_api_permission("predict")),
->>>>>>> origin/main
 ):
     """Acknowledge or resolve an alert without crossing tenant boundaries."""
     if request.status not in {"acknowledged", "resolved"}:
@@ -673,11 +609,7 @@ async def update_product_alert_status(
 
 
 @app.get("/products/notification-settings")
-<<<<<<< HEAD
 async def get_product_alert_notification_settings(user: Dict = Depends(require_permission_and_rate_limit("read"))):
-=======
-async def get_product_alert_notification_settings(user: Dict = Depends(require_api_permission("read"))):
->>>>>>> origin/main
     """Return notification preferences for the authenticated tenant."""
     return db.get_product_alert_notification_settings(user["tenant_id"])
 
@@ -685,11 +617,7 @@ async def get_product_alert_notification_settings(user: Dict = Depends(require_a
 @app.patch("/products/notification-settings")
 async def update_product_alert_notification_settings(
     request: ProductAlertNotificationSettingsRequest,
-<<<<<<< HEAD
     user: Dict = Depends(require_permission_and_rate_limit("write")),
-=======
-    user: Dict = Depends(require_api_permission("predict")),
->>>>>>> origin/main
 ):
     """Update tenant notification preferences; tenant ID is never client supplied."""
     if request.min_severity not in {"high", "critical"}:
@@ -708,11 +636,7 @@ async def update_product_alert_notification_settings(
 async def list_product_alert_notifications(
     status: Optional[str] = Query(default=None, pattern="^(pending|processing|sent|failed)$"),
     limit: int = Query(default=50, ge=1, le=100),
-<<<<<<< HEAD
     user: Dict = Depends(require_permission_and_rate_limit("read")),
-=======
-    user: Dict = Depends(require_api_permission("read")),
->>>>>>> origin/main
 ):
     """Inspect queued notification events for the authenticated tenant."""
     return {
@@ -725,11 +649,7 @@ async def list_product_alert_notifications(
 @app.get("/products/notifications/{notification_id}/attempts")
 async def list_product_alert_notification_attempts(
     notification_id: int,
-<<<<<<< HEAD
     user: Dict = Depends(require_permission_and_rate_limit("read")),
-=======
-    user: Dict = Depends(require_api_permission("read")),
->>>>>>> origin/main
 ):
     """List delivery attempts only when the outbox event belongs to this tenant."""
     attempts = db.get_product_alert_notification_attempts(
