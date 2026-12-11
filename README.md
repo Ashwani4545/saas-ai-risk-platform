@@ -787,12 +787,34 @@ All configuration is via environment variables:
 | Variable | Default | Description |
 |---|---|---|
 | `JWT_SECRET_KEY` | `your-secret-key-change-in-production` | Secret used to sign JWT tokens. **Change before deploying.** |
+| `DATABASE_URL` | Unset (SQLite at `data/app.db`) | Optional PostgreSQL connection URL; set for shared, multi-instance persistence |
 | `MLFLOW_TRACKING_URI` | `sqlite:///mlflow.db` | MLflow backend store URI |
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker address(es) |
 | `API_BASE_URL` | `http://localhost:8000` | Used by the Streamlit app to reach the API |
 | `PUBLIC_VERIFICATION_BASE_URL` | `http://localhost:8000` | Public origin embedded in product QR codes; set to your HTTPS verification domain in production |
 | `PRODUCT_QR_SIGNING_KEY` | Development-only fallback | Dedicated HMAC key for product QR signatures; required (32+ characters) in production |
 | `PRODUCT_ALERT_DEDUP_WINDOW_MINUTES` | `30` | Window for coalescing repeated active alerts (0 disables; max 1440) |
+
+In Docker Compose, the API uses the included PostgreSQL 16 service by default. Set `POSTGRES_PASSWORD` in `.env` to a strong value before exposing the stack; the Compose fallback is for local development only. Set `SEED_DEMO_DATA=false` for production deployments.
+
+For a direct local run, leave `DATABASE_URL` unset to keep using SQLite. To use PostgreSQL outside Compose, set:
+
+```bash
+export DATABASE_URL="postgresql://risk_platform:YOUR_PASSWORD@localhost:5432/risk_platform"
+export SEED_DEMO_DATA=false
+```
+
+### Migrating an existing SQLite database
+
+Stop API and worker processes before migrating. Create an empty PostgreSQL database, install requirements, and run:
+
+```bash
+export DATABASE_URL="postgresql://risk_platform:YOUR_PASSWORD@localhost:5432/risk_platform"
+export SEED_DEMO_DATA=false
+python scripts/migrate_sqlite_to_postgres.py --sqlite-path data/app.db
+```
+
+The migration creates/upgrades the destination schema, refuses to import into non-empty destination tables, copies application tables in dependency order in one PostgreSQL transaction, and resets generated ID sequences. It opens the SQLite source read-only and does not modify or delete it. Back up both databases first and verify row counts before switching production traffic.
 
 In Docker Compose these are set in the `environment` blocks of each service definition.
 
@@ -843,8 +865,8 @@ pytest tests/ --cov=. --cov-report=html
 The following items should be addressed before deploying this platform to a production environment:
 
 - **Change `JWT_SECRET_KEY`** to a cryptographically random value; never commit it to source control.
-- **Replace in-memory stores** — the rate limiter, API key store, and user store are all held in process memory. Replace with Redis (rate limiting) and a proper database (users, API keys).
-- **Harden password hashing** — the demo uses SHA-256 directly. Replace with `bcrypt` or `argon2`.
+- **Use shared production persistence** — PostgreSQL is supported through `DATABASE_URL`; keep SQLite for local single-instance development. Configure Redis for distributed rate limiting across API replicas.
+- **Password hash upgrades** — new passwords use PBKDF2-HMAC-SHA256; retain the legacy SHA-256 verification path only until all older accounts have logged in and upgraded.
 - **Kafka replication** — set `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR` to 3+ in any multi-broker deployment.
 - **FAISS index rebuilds** — the current implementation appends vectors but never removes stale entries. Implement a periodic index rebuild for updated customers.
 - **MLflow remote tracking** — point `MLFLOW_TRACKING_URI` at a hosted MLflow server with a proper RDBMS backend.
