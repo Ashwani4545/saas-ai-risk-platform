@@ -75,3 +75,47 @@ class TestTenantModelIsolation:
     def test_tenant_model_cache_key_includes_tenant(self):
         from models.risk_model import RiskModel
         assert RiskModel("model_A")._model_dir() != RiskModel("model_A", "tenant_1")._model_dir()
+
+
+    def test_training_invalidates_cached_tenant_models(self, tmp_path, monkeypatch):
+        import pandas as pd
+        import models.risk_model as risk_model
+
+        monkeypatch.setattr(risk_model, "MODEL_DIR", str(tmp_path))
+        risk_model._models[("tenant_1", "model_A")] = object()
+        rows = []
+        for index in range(100):
+            rows.append({
+                "tenant_id": "tenant_1",
+                "recency": float(index % 20),
+                "frequency": float(index % 8 + 1),
+                "monetary": float(index * 10 + 100),
+                "account_age_days": int(index + 30),
+                "num_transactions": int(index % 30 + 1),
+                "avg_transaction_amount": float(index + 5),
+                "num_disputes": int(index % 3),
+                "credit_score": float(600 + index % 200),
+                "risk_label": int(index % 2),
+            })
+        risk_model.train_and_save_models(training_frame=pd.DataFrame(rows), tenant_id="tenant_1")
+        assert ("tenant_1", "model_A") not in risk_model._models
+
+    def test_tenant_training_rejects_single_class_data(self):
+        import pandas as pd
+        import pytest
+        from models.risk_model import train_and_save_models
+
+        rows = [{
+            "tenant_id": "tenant_1",
+            "recency": 1.0,
+            "frequency": 2.0,
+            "monetary": 100.0,
+            "account_age_days": 30,
+            "num_transactions": 2,
+            "avg_transaction_amount": 50.0,
+            "num_disputes": 0,
+            "credit_score": 700.0,
+            "risk_label": 0,
+        } for _ in range(20)]
+        with pytest.raises(ValueError, match="two examples of each risk class"):
+            train_and_save_models(pd.DataFrame(rows), tenant_id="tenant_1")
