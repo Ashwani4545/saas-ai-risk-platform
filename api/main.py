@@ -150,6 +150,33 @@ async def create_api_key(user: Dict = Depends(require_role("admin"))):
     api_key = generate_api_key(user["tenant_id"])
     return {"api_key": api_key, "tenant_id": user["tenant_id"]}
 
+@app.get("/auth/api-keys")
+async def list_tenant_api_keys(user: Dict = Depends(require_role("admin"))):
+    """List API-key metadata for the authenticated tenant; secrets are never returned."""
+    return {"tenant_id": user["tenant_id"], "api_keys": db.list_api_keys(user["tenant_id"])}
+
+
+@app.delete("/auth/api-keys/{fingerprint}")
+async def revoke_tenant_api_key(fingerprint: str, user: Dict = Depends(require_role("admin"))):
+    """Revoke an API key identified by its non-secret fingerprint."""
+    if not db.revoke_api_key(user["tenant_id"], fingerprint):
+        raise HTTPException(status_code=404, detail="Active API key not found")
+    return {"status": "revoked", "fingerprint": fingerprint}
+
+
+@app.post("/auth/api-keys/{fingerprint}/rotate")
+async def rotate_tenant_api_key(fingerprint: str, user: Dict = Depends(require_role("admin"))):
+    """Atomically revoke an active key and issue a replacement with the same permissions."""
+    replacement = db.rotate_api_key(user["tenant_id"], fingerprint)
+    if replacement is None:
+        raise HTTPException(status_code=404, detail="Active API key not found")
+    return {
+        "status": "rotated",
+        "tenant_id": user["tenant_id"],
+        "api_key": replacement,
+        "warning": "Store this key securely; it will not be shown again.",
+    }
+
 
 def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.ndarray:
     feature_store = get_feature_store()

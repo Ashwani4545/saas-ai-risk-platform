@@ -8,6 +8,7 @@ reset on every restart.
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -64,7 +65,8 @@ def init_db():
                 tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
                 permissions TEXT NOT NULL,
                 rate_limit INTEGER NOT NULL DEFAULT 1000,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                revoked_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS predictions (
@@ -162,6 +164,12 @@ def init_db():
                 ON scan_events(tenant_id, serial, scanned_at);
             """
         )
+
+        api_key_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(api_keys)")
+        }
+        if "revoked_at" not in api_key_columns:
+            conn.execute("ALTER TABLE api_keys ADD COLUMN revoked_at TEXT")
 
         alert_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(product_scan_alerts)")
@@ -327,18 +335,22 @@ def _hash_api_key(api_key: str) -> str:
     return "sha256$" + hashlib.sha256(api_key.encode("utf-8")).hexdigest()
 
 
+def _api_key_fingerprint(api_key_hash: str) -> str:
+    """Return a non-secret identifier suitable for key-management responses."""
+    return api_key_hash.split("$", 1)[-1][:16]
+
+
 def get_api_key(api_key: str) -> Optional[Dict[str, Any]]:
-    """Look up a key by digest and transparently migrate legacy plaintext rows."""
+    """Look up an active key by digest and transparently migrate legacy rows."""
     digest = _hash_api_key(api_key)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM api_keys WHERE api_key = ?", (digest,)
+            "SELECT * FROM api_keys WHERE api_key = ? AND revoked_at IS NULL", (digest,)
         ).fetchone()
         if row is None:
-            # Backward-compatible one-time migration for keys created before
-            # hashed-at-rest storage was introduced.
+            # Backward-compatible one-time migration for legacy plaintext keys.
             legacy = conn.execute(
-                "SELECT * FROM api_keys WHERE api_key = ?", (api_key,)
+                "SELECT * FROM api_keys WHERE api_key = ? AND revoked_at IS NULL", (api_key,)
             ).fetchone()
             if legacy is None:
                 return None
@@ -347,7 +359,7 @@ def get_api_key(api_key: str) -> Optional[Dict[str, Any]]:
                 (digest, api_key),
             )
             row = conn.execute(
-                "SELECT * FROM api_keys WHERE api_key = ?", (digest,)
+                "SELECT * FROM api_keys WHERE api_key = ? AND revoked_at IS NULL", (digest,)
             ).fetchone()
         return dict(row) if row else None
 
@@ -358,10 +370,72 @@ def create_api_key(tenant_id: str, permissions: Optional[List[str]] = None, rate
     perms = permissions or ["read", "predict"]
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at, revoked_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL)",
             (_hash_api_key(api_key), tenant_id, ",".join(perms), rate_limit, _now()),
         )
     return api_key
+
+
+def list_api_keys(tenant_id: str) -> List[Dict[str, Any]]:
+    """List key metadata only; never return key material or full digests."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT api_key, permissions, rate_limit, created_at, revoked_at "
+            "FROM api_keys WHERE tenant_id = ? ORDER BY created_at DESC",
+            (tenant_id,),
+        ).fetchall()
+    return [
+        {
+            "fingerprint": _api_key_fingerprint(row["api_key"]),
+            "permissions": row["permissions"].split(","),
+            "rate_limit": row["rate_limit"],
+            "created_at": row["created_at"],
+            "revoked_at": row["revoked_at"],
+            "status": "revoked" if row["revoked_at"] else "active",
+        }
+        for row in rows
+    ]
+
+
+def revoke_api_key(tenant_id: str, fingerprint: str) -> bool:
+    """Revoke one key belonging to the tenant; repeated revocation is idempotent."""
+    if not re.fullmatch(r"[0-9a-f]{16}", fingerprint or ""):
+        return False
+    with get_conn() as conn:
+        result = conn.execute(
+            "UPDATE api_keys SET revoked_at = ? "
+            "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL",
+            (_now(), tenant_id, fingerprint),
+        )
+        return result.rowcount == 1
+
+
+def rotate_api_key(tenant_id: str, fingerprint: str) -> Optional[str]:
+    """Atomically issue a replacement and revoke the selected active key."""
+    if not re.fullmatch(r"[0-9a-f]{16}", fingerprint or ""):
+        return None
+    replacement = f"rsk_{secrets.token_urlsafe(32)}"
+    digest = _hash_api_key(replacement)
+    with get_conn() as conn:
+        old = conn.execute(
+            "SELECT permissions, rate_limit FROM api_keys "
+            "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL",
+            (tenant_id, fingerprint),
+        ).fetchone()
+        if old is None:
+            return None
+        conn.execute(
+            "UPDATE api_keys SET revoked_at = ? "
+            "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL",
+            (_now(), tenant_id, fingerprint),
+        )
+        conn.execute(
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at, revoked_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL)",
+            (digest, tenant_id, old["permissions"], old["rate_limit"], _now()),
+        )
+    return replacement
 
 
 # --- Predictions audit log ---------------------------------------------------

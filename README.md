@@ -599,6 +599,29 @@ curl -X POST http://localhost:8000/predict \
 
 Rate limit: **1 000 requests / minute**.
 
+### API key lifecycle (admin only)
+
+Administrators can list tenant-owned key metadata, revoke a key, or rotate it.
+The list endpoint returns a short fingerprint, permissions, rate limit, creation
+time, and status—not the API key or its stored digest.
+
+```bash
+# List keys for the authenticated tenant
+curl http://localhost:8000/auth/api-keys -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# Revoke a key by its 16-character fingerprint
+curl -X DELETE http://localhost:8000/auth/api-keys/<fingerprint> \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# Rotate a key; the replacement is returned only once
+curl -X POST http://localhost:8000/auth/api-keys/<fingerprint>/rotate \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+Rotation atomically revokes the selected active key and creates a replacement
+with the same permissions and rate limit. Revoked keys remain in metadata for
+audit purposes and cannot authenticate. Management operations are tenant-scoped.
+
 ### 3. Tenant Header (legacy / backward-compatible)
 
 No credentials required — just pass a tenant identifier. Useful during development.
