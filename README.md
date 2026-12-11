@@ -971,3 +971,16 @@ operations derive tenant identity from the authenticated administrator, not
 from request data. Revoked keys remain visible as revoked metadata but cannot
 authenticate. Updating a quota changes the persisted limit used on subsequent
 rate-limit checks.
+
+
+### API key permission scopes
+
+API keys are checked against endpoint permissions as well as their rate limit.
+Supported scopes are:
+
+- `read`: retrieve tenant-owned analytics, alerts, history, features and notification status.
+- `predict`: run predictions, similarity search, risk explanations and policy Q&A.
+- `write`: register products, submit scans and outcomes, and update alert or notification settings.
+- `admin`: administrative access, including key management and model training; this scope also satisfies read, predict and write checks.
+
+New managed keys default to the least-privilege `read,predict` scopes. Add `write` only when the integration needs to modify tenant data. JWT users continue to use their assigned roles, and the existing administrator role bypasses individual scope checks. A request missing the required scope receives HTTP 403; unauthorized requests are rejected before consuming the API-key rate-limit quota.
