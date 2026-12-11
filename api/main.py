@@ -272,14 +272,16 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_api_permiss
     record_ab_assignment(model_version)
 
     feature_vector = _feature_vector_from_request(body, tenant_id)
-    model = get_model(model_version, tenant_id=tenant_id)
-
     try:
+        model = get_model(model_version, tenant_id=tenant_id)
         result = model.predict(feature_vector)
-        risk_score, risk_class = result["risk_score"], result["risk_class"]
-    except Exception as e:
-        logger.warning(f"Model prediction failed: {e}")
-        risk_score, risk_class = 0.5, 0
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="A model has not been trained for this tenant. Train a tenant model first.")
+    except Exception as exc:
+        logger.exception("Tenant model prediction failed")
+        raise HTTPException(status_code=503, detail="Tenant model is currently unavailable") from exc
+
+    risk_score, risk_class = result["risk_score"], result["risk_class"]
 
     latency = time.time() - start_time
     record_prediction(model_version, tenant_id, risk_score, risk_class, latency)
@@ -386,8 +388,14 @@ async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(re
     feature_vector = feature_store.get_feature_vector(request.customer_id, tenant_id)
 
     model_version = choose_model(request.customer_id)
-    model = get_model(model_version)
-    prediction = model.predict(feature_vector)
+    try:
+        model = get_model(model_version, tenant_id=tenant_id)
+        prediction = model.predict(feature_vector)
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="A model has not been trained for this tenant. Train a tenant model first.")
+    except Exception as exc:
+        logger.exception("Tenant model explanation prediction failed")
+        raise HTTPException(status_code=503, detail="Tenant model is currently unavailable") from exc
 
     result = await explain_prediction(prediction["risk_class"], prediction["risk_score"], features)
 
@@ -662,19 +670,4 @@ async def train_models(user: Dict = Depends(require_role("admin"))):
         return {"status": "Tenant-isolated models trained successfully", "tenant_id": tenant_id, "metrics": metrics_out}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-
-    The current offline training pipeline aggregates feature rows from every
-    tenant into one global artifact. A tenant-scoped admin credential must
-    never trigger that aggregation. Training remains available through the
-    trusted offline CLI until tenant-isolated datasets and model artifacts
-    are implemented.
-    """
-    raise HTTPException(
-        status_code=403,
-        detail=(
-            "Tenant administrators cannot initiate shared model training. "
-            "Use the trusted offline training workflow; tenant-isolated "
-            "training is not yet available."
-        ),
-    )
 

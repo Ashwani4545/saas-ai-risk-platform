@@ -542,18 +542,9 @@ curl http://localhost:8000/ab/stats \
 
 #### `POST /models/train`
 
-<badge>Temporarily disabled for tenant administrators</badge>
+Tenant administrators can train models using only their own tenant's feature rows. The tenant ID is derived from the authenticated principal; clients cannot select another tenant. Model artifacts and metrics are written to `models/trained/tenants/{tenant_id}/`, separate from trusted global offline artifacts.
 
-This endpoint returns **403 Forbidden** for tenant-admin credentials. The current offline training pipeline aggregates feature rows across tenants into shared model artifacts; allowing one tenant administrator to trigger it would let that tenant initiate processing of other tenants' data.
-
-Until tenant-isolated training datasets and model artifacts are implemented, run training only through the trusted offline workflow:
-
-```bash
-python data/generate_features.py
-python -m models.risk_model
-```
-
-Do not expose the offline training command to tenant users or tenant-scoped automation.
+If a tenant has no training rows, the endpoint returns **400** and does not fall back to global training data. Trusted operators may still run the global offline workflow with `python -m models.risk_model`.
 
 ---
 

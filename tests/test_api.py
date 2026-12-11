@@ -134,9 +134,22 @@ class TestModelTrainingAuthorization:
             "/models/train",
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert response.status_code == 403
-        assert "shared model training" in response.json()["detail"].lower()
+        assert response.status_code == 400
+        assert "at least 10 tenant training rows" in response.json()["detail"].lower()
 
     def test_unauthenticated_training_request_is_rejected(self):
         response = client.post("/models/train")
         assert response.status_code == 401
+
+
+class TestTenantModelAvailability:
+    def test_prediction_fails_closed_when_tenant_model_is_missing(self, monkeypatch):
+        import api.main as api_module
+
+        def missing_model(*args, **kwargs):
+            raise FileNotFoundError("tenant artifact missing")
+
+        monkeypatch.setattr(api_module, "get_model", missing_model)
+        response = client.post("/predict", json={"user_id": 1}, headers=auth_headers())
+        assert response.status_code == 503
+        assert "not been trained for this tenant" in response.json()["detail"]

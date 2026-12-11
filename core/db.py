@@ -79,6 +79,19 @@ def init_db():
                 PRIMARY KEY (tenant_id, key_fingerprint, bucket_start)
             );
 
+            CREATE TABLE IF NOT EXISTS security_audit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_fingerprint TEXT,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_security_audit_tenant_created
+                ON security_audit_events(tenant_id, created_at DESC);
+
             CREATE INDEX IF NOT EXISTS idx_api_key_usage_tenant_bucket
                 ON api_key_usage_buckets(tenant_id, bucket_start);
 
@@ -1120,3 +1133,58 @@ def get_api_key_usage_analytics(
         "totals": totals,
         "api_keys": keys,
     }
+
+
+# --- Tenant security audit trail --------------------------------------------
+
+def record_security_audit_event(
+    tenant_id: str,
+    actor: str,
+    action: str,
+    target_fingerprint: Optional[str] = None,
+    details: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Persist security metadata only; never pass raw credentials or tokens."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not actor or len(actor) > 128 or not action or len(action) > 64:
+        raise ValueError("actor and action are required and must be bounded")
+    if target_fingerprint is not None and (
+        len(target_fingerprint) > 64
+        or not all(ch in "0123456789abcdef" for ch in target_fingerprint)
+    ):
+        raise ValueError("target_fingerprint must be a lowercase hexadecimal fingerprint")
+    safe_details = details or {}
+    if not isinstance(safe_details, dict):
+        raise ValueError("details must be an object")
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO security_audit_events
+               (tenant_id, actor, action, target_fingerprint, details_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (tenant_id, actor, action, target_fingerprint,
+             json.dumps(safe_details, sort_keys=True), _now()),
+        )
+
+
+def get_security_audit_events(
+    tenant_id: str, limit: int = 50, offset: int = 0
+) -> List[Dict[str, Any]]:
+    """Read audit events for one tenant only; newest events are returned first."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not 1 <= limit <= 200 or offset < 0:
+        raise ValueError("limit must be 1-200 and offset must be non-negative")
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id, tenant_id, actor, action, target_fingerprint,
+                      details_json, created_at
+               FROM security_audit_events
+               WHERE tenant_id = ?
+               ORDER BY id DESC LIMIT ? OFFSET ?""",
+            (tenant_id, limit, offset),
+        ).fetchall()
+    events = []
+    for row in rows:
+        item = dict(row)
+        item["details"] = json.loads(item.pop("details_json"))
+        events.append(item)
+    return events
