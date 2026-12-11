@@ -390,3 +390,55 @@ class TestProductAlertDeduplication:
         first = db.create_product_scan_alert(**args)
         second = db.create_product_scan_alert(**args)
         assert first["id"] != second["id"]
+
+
+class TestProductAlertNotificationOutbox:
+    def test_alert_creates_pending_notification_for_owning_tenant(self):
+        alert = db.create_product_scan_alert(
+            tenant_id="tenant_1", serial="PRD-NOTIFY-001",
+            alert_type="unregistered_serial", severity="critical",
+            risk_score=1.0, message="Unknown serial", details={"source": "test"},
+            dedup_window_minutes=0,
+        )
+        own = client.get("/products/notifications", headers=AUTH_1)
+        other = client.get("/products/notifications", headers=AUTH_2)
+        assert own.status_code == 200
+        assert any(n["alert_id"] == alert["id"] for n in own.json()["notifications"])
+        assert all(n["alert_id"] != alert["id"] for n in other.json()["notifications"])
+
+    def test_tenant_can_set_critical_only_threshold(self):
+        changed = client.patch(
+            "/products/notification-settings",
+            json={"enabled": True, "min_severity": "critical"},
+            headers=AUTH_1,
+        )
+        assert changed.status_code == 200
+        assert changed.json()["min_severity"] == "critical"
+        filtered = db.create_product_scan_alert(
+            tenant_id="tenant_1", serial="PRD-NOTIFY-002",
+            alert_type="high_scan_risk", severity="high",
+            risk_score=0.86, message="High risk", details={},
+            dedup_window_minutes=0,
+        )
+        notifications = client.get("/products/notifications", headers=AUTH_1).json()["notifications"]
+        assert all(n["alert_id"] != filtered["id"] for n in notifications)
+
+    def test_notification_preferences_are_tenant_scoped(self):
+        changed = client.patch(
+            "/products/notification-settings",
+            json={"enabled": False, "min_severity": "high"},
+            headers=AUTH_1,
+        )
+        assert changed.status_code == 200
+        assert changed.json()["enabled"] is False
+        other = client.get("/products/notification-settings", headers=AUTH_2)
+        assert other.status_code == 200
+        assert other.json()["enabled"] is True
+
+    def test_notification_settings_reject_invalid_severity(self):
+        response = client.patch(
+            "/products/notification-settings",
+            json={"enabled": True, "min_severity": "low"},
+            headers=AUTH_1,
+        )
+        assert response.status_code == 422
