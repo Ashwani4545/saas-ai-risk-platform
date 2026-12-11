@@ -2,7 +2,7 @@
 from fastapi.testclient import TestClient
 
 from api.main import app
-from product_auth.scan_service import haversine_km, compute_scan_features
+from product_auth.scan_service import haversine_km, compute_scan_features, apply_location_anomaly_rule
 import product_auth.qr_service as qr_service
 from product_auth.qr_service import generate_serial, generate_qr_svg, sign_product_identity
 from core import db
@@ -54,6 +54,26 @@ class TestQRGeneration:
             "https://verify.example.test/verify/tenant_1/PRD-ABC123"
             f"?sig={sign_product_identity('PRD-ABC123', 'tenant_1')}"
         )
+
+
+class TestLocationAnomalyRule:
+    def test_impossible_travel_overrides_low_model_risk(self):
+        result = apply_location_anomaly_rule(
+            0.08, 0, {"max_travel_speed_kmh": 1200.0}
+        )
+        assert result["risk_score"] == 0.95
+        assert result["risk_class"] == 1
+        assert result["location_anomaly_detected"] is True
+        assert result["risk_override_applied"] is True
+
+    def test_normal_travel_preserves_model_assessment(self):
+        result = apply_location_anomaly_rule(
+            0.21, 0, {"max_travel_speed_kmh": 80.0}
+        )
+        assert result["risk_score"] == 0.21
+        assert result["risk_class"] == 0
+        assert result["location_anomaly_detected"] is False
+        assert result["risk_override_applied"] is False
 
 
 class TestScanFeatures:
@@ -161,6 +181,8 @@ class TestScanEndpoint:
         # two scans, ~1150km apart, seconds apart in wall-clock test time -
         # should read as high risk under the impossible-travel signal
         assert data["risk_class"] == 1
+        assert data["location_anomaly_detected"] is True
+        assert data["risk_override_applied"] is True
 
     def test_cannot_scan_another_tenants_product(self):
         reg = client.post("/products/register", json={"product_name": "Bag"}, headers=AUTH_1).json()
