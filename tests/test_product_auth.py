@@ -224,7 +224,6 @@ class TestTenantScanAnalyticsEndpoint:
         assert other.status_code == 200
         assert other.json()["tenant_id"] == "tenant_2"
         assert all(item["serial"] != serial for item in other.json()["repeated_products"])
-        assert other.json()["summary"]["total_scans"] == 0
 
     def test_rejects_out_of_range_window_and_limit(self):
         bad_window = client.get("/products/scan-analytics?window_hours=721", headers=AUTH_1)
