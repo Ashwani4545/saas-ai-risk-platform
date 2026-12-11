@@ -33,7 +33,6 @@ from product_auth.fraud_model import get_fraud_model, FEATURE_COLUMNS as FRAUD_F
 from core import db
 from auth.security import (
     get_current_user,
-    check_rate_limit,
     authenticate_user,
     create_access_token,
     generate_api_key,
