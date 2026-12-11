@@ -137,6 +137,16 @@ def require_permission(permission: str):
     return permission_checker
 
 
+def require_permission_and_rate_limit(permission: str):
+    """Enforce an endpoint scope before consuming the principal's rate-limit quota."""
+    async def permission_rate_limiter(
+        request: Request,
+        user: Dict = Depends(require_permission(permission)),
+    ):
+        return await check_rate_limit(request, user)
+    return permission_rate_limiter
+
+
 class RateLimiter:
     """Sliding-window memory limiter or atomic, shared Redis fixed-window limiter."""
 
