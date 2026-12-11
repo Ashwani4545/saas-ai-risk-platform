@@ -18,6 +18,28 @@ from core import db
 
 EARTH_RADIUS_KM = 6371.0
 
+# Conservative heuristic: a consumer product appearing to move faster than
+# this between scans is flagged for review. It is a risk signal, not proof of cloning.
+IMPOSSIBLE_TRAVEL_SPEED_KMH = 900.0
+
+
+def apply_location_anomaly_rule(risk_score: float, risk_class: int, features: Dict[str, float]) -> Dict:
+    """Prevent a high-confidence location anomaly from being hidden by a low ML score."""
+    detected = float(features.get("max_travel_speed_kmh", 0.0)) > IMPOSSIBLE_TRAVEL_SPEED_KMH
+    if detected:
+        return {
+            "risk_score": max(float(risk_score), 0.95),
+            "risk_class": 1,
+            "location_anomaly_detected": True,
+            "risk_override_applied": True,
+        }
+    return {
+        "risk_score": float(risk_score),
+        "risk_class": int(risk_class),
+        "location_anomaly_detected": False,
+        "risk_override_applied": False,
+    }
+
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Great-circle distance between two lat/lon points, in kilometers."""
