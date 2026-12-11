@@ -835,33 +835,46 @@ def claim_pending_product_alert_notifications(
     return claimed
 
 
-def mark_product_alert_notification_sent(notification_id: int, attempts: int) -> None:
+def mark_product_alert_notification_sent(
+    tenant_id: str, notification_id: int, attempts: int
+) -> bool:
+    """Mark delivery only when tenant and current lease attempt both match."""
+    tenant_id = validate_tenant_id(tenant_id)
     now = _now()
     with get_conn() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE product_alert_notification_outbox
             SET status = 'sent', sent_at = ?, updated_at = ?,
                 last_error = NULL, next_attempt_at = NULL,
                 processing_started_at = NULL
-            WHERE id = ? AND status = 'processing'
+            WHERE id = ? AND tenant_id = ? AND attempts = ? AND status = 'processing'
             """,
-            (now, now, notification_id),
+            (now, now, notification_id, tenant_id, attempts),
         )
+        if cursor.rowcount != 1:
+            return False
         conn.execute(
             """
             UPDATE product_alert_notification_attempts
             SET status = 'sent', completed_at = ?, error = NULL
-            WHERE notification_id = ? AND attempt_number = ? AND status = 'processing'
+            WHERE notification_id = ? AND tenant_id = ?
+              AND attempt_number = ? AND status = 'processing'
             """,
-            (now, notification_id, attempts),
+            (now, notification_id, tenant_id, attempts),
         )
+    return True
 
 
 def mark_product_alert_notification_failed(
-    notification_id: int, attempts: int, error: str, max_attempts: int = 5
-) -> None:
-    """Schedule exponential retry, or move the event to terminal failed state."""
+    tenant_id: str,
+    notification_id: int,
+    attempts: int,
+    error: str,
+    max_attempts: int = 5,
+) -> bool:
+    """Schedule retry only for the matching tenant's active lease attempt."""
+    tenant_id = validate_tenant_id(tenant_id)
     if max_attempts < 1:
         raise ValueError("max_attempts must be positive")
     now_dt = datetime.now(timezone.utc)
@@ -872,30 +885,33 @@ def mark_product_alert_notification_failed(
         now_dt + timedelta(seconds=delay_seconds)
     ).isoformat()
     with get_conn() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE product_alert_notification_outbox
             SET status = ?, next_attempt_at = ?, last_error = ?,
                 processing_started_at = NULL, updated_at = ?
-            WHERE id = ? AND status = 'processing'
+            WHERE id = ? AND tenant_id = ? AND attempts = ? AND status = 'processing'
             """,
             (
                 "failed" if terminal else "pending", next_attempt,
-                str(error)[:500], now, notification_id,
+                str(error)[:500], now, notification_id, tenant_id, attempts,
             ),
         )
+        if cursor.rowcount != 1:
+            return False
         conn.execute(
             """
             UPDATE product_alert_notification_attempts
             SET status = ?, completed_at = ?, error = ?
-            WHERE notification_id = ? AND attempt_number = ? AND status = 'processing'
+            WHERE notification_id = ? AND tenant_id = ?
+              AND attempt_number = ? AND status = 'processing'
             """,
             (
                 "failed" if terminal else "retry_scheduled", now,
-                str(error)[:500], notification_id, attempts,
+                str(error)[:500], notification_id, tenant_id, attempts,
             ),
         )
-
+    return True
 
 def get_product_alert_notification_attempts(
     tenant_id: str, notification_id: int
