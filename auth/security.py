@@ -1,15 +1,20 @@
-"""Authentication and security middleware"""
+"""Authentication and security middleware."""
+import hashlib
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Dict, Any
+
+import jwt
 from fastapi import Request, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
-from typing import Optional, Dict, Any
-from datetime import datetime, timedelta, timezone
-import jwt
 
 from core import db
-from core.config import JWT_SECRET_KEY, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
+from core.config import (
+    JWT_SECRET_KEY, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES,
+    RATE_LIMIT_BACKEND, REDIS_URL,
+)
 
 API_KEY_HEADER = "X-API-Key"
-
 bearer_scheme = HTTPBearer(auto_error=False)
 api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
@@ -87,9 +92,7 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     api_key: str = Depends(api_key_header),
 ) -> Dict[str, Any]:
-    """Get the current user from a JWT token or an API key. Raises if neither
-    is present or valid - there is no anonymous fallback here anymore, because
-    a header-only fallback made every 'protected' route effectively public."""
+    """Resolve a principal from a JWT or a persisted API key."""
     if credentials:
         token_data = decode_access_token(credentials.credentials)
         return {
@@ -102,11 +105,16 @@ async def get_current_user(
     if api_key:
         key_data = validate_api_key(api_key)
         if key_data:
+            # The stored digest is safe to use as a non-reversible rate-limit identity.
+            digest = key_data["api_key"]
+            fingerprint = hashlib.sha256(digest.encode("utf-8")).hexdigest()[:24]
             return {
                 "username": "api_user",
                 "tenant_id": key_data["tenant_id"],
                 "roles": key_data.get("permissions", []),
                 "auth_method": "api_key",
+                "api_key_fingerprint": fingerprint,
+                "api_key_rate_limit": int(key_data.get("rate_limit", 1000)),
             }
         raise AuthenticationError("Invalid API key")
 
@@ -118,7 +126,6 @@ def require_role(required_role: str):
         if required_role not in user.get("roles", []):
             raise AuthorizationError(f"Role '{required_role}' required")
         return user
-
     return role_checker
 
 
@@ -127,43 +134,88 @@ def require_permission(permission: str):
         if permission not in user.get("roles", []) and "admin" not in user.get("roles", []):
             raise AuthorizationError(f"Permission '{permission}' required")
         return user
-
     return permission_checker
 
 
 class RateLimiter:
-    """Simple in-memory rate limiter. Fine to keep in-process (it's a
-    performance guard, not a source of truth) - a multi-instance deployment
-    would move this to Redis, noted in README."""
+    """Sliding-window memory limiter or atomic, shared Redis fixed-window limiter."""
 
-    def __init__(self):
+    _REDIS_SCRIPT = """
+    local count = redis.call('INCR', KEYS[1])
+    if count == 1 then
+        redis.call('EXPIRE', KEYS[1], ARGV[1])
+    end
+    return count
+    """
+
+    def __init__(self, backend: str = "memory", redis_url: Optional[str] = None, redis_client=None):
+        if backend not in {"memory", "redis"}:
+            raise ValueError("RATE_LIMIT_BACKEND must be 'memory' or 'redis'")
+        self.backend = backend
+        self.redis_url = redis_url
+        self._redis = redis_client
         self._requests: Dict[str, list] = {}
 
+    def _get_redis(self):
+        if self._redis is None:
+            if not self.redis_url:
+                raise RuntimeError("REDIS_URL is required when RATE_LIMIT_BACKEND=redis")
+            try:
+                from redis import Redis
+            except ImportError as exc:
+                raise RuntimeError("Install the redis package to use the Redis rate limiter") from exc
+            self._redis = Redis.from_url(self.redis_url, socket_connect_timeout=2, socket_timeout=2)
+        return self._redis
+
     def check_rate_limit(self, key: str, limit: int = 100, window_seconds: int = 60) -> bool:
+        if limit < 1 or window_seconds < 1:
+            raise ValueError("limit and window_seconds must be positive")
+        if self.backend == "redis":
+            # Aligned fixed windows are atomic across workers/instances.
+            bucket = int(time.time() // window_seconds)
+            redis_key = f"risk-platform:rate-limit:{key}:{bucket}"
+            count = self._get_redis().eval(self._REDIS_SCRIPT, 1, redis_key, window_seconds + 1)
+            return int(count) <= limit
+
         now = datetime.now(timezone.utc)
         window_start = now - timedelta(seconds=window_seconds)
-
         bucket = self._requests.setdefault(key, [])
-        bucket[:] = [ts for ts in bucket if ts > window_start]
-
+        bucket[:] = [timestamp for timestamp in bucket if timestamp > window_start]
         if len(bucket) >= limit:
             return False
         bucket.append(now)
         return True
 
 
-rate_limiter = RateLimiter()
+rate_limiter = RateLimiter(backend=RATE_LIMIT_BACKEND, redis_url=REDIS_URL)
 
 
 async def check_rate_limit(request: Request, user: Dict = Depends(get_current_user)):
-    """Authenticated + rate-limited dependency. Auth is now mandatory, and the
-    tenant_id used everywhere downstream comes from the authenticated
-    principal - never from a client-supplied header - so one tenant can no
-    longer read another tenant's data just by changing a header."""
-    key = f"{user['tenant_id']}:{request.client.host if request.client else 'unknown'}"
-    limit = 1000 if user["auth_method"] == "api_key" else 300
+    """Apply an API-key-specific quota or the existing authenticated-user quota."""
+    if user["auth_method"] == "api_key":
+        key = f"tenant:{user['tenant_id']}:api-key:{user['api_key_fingerprint']}"
+        limit = user["api_key_rate_limit"]
+    else:
+        host = request.client.host if request.client else "unknown"
+        key = f"tenant:{user['tenant_id']}:jwt:{host}"
+        limit = 300
 
-    if not rate_limiter.check_rate_limit(key, limit=limit):
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
+    try:
+        allowed = rate_limiter.check_rate_limit(key, limit=limit)
+    except Exception as exc:
+        # A configured shared backend must not silently fall back to per-process limits.
+        if rate_limiter.backend == "redis":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service unavailable",
+                headers={"Retry-After": "5"},
+            ) from exc
+        raise
 
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded",
+            headers={"Retry-After": "60"},
+        )
     return user
