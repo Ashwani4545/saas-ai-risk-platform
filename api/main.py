@@ -552,16 +552,12 @@ async def list_product_alert_notification_attempts(
     user: Dict = Depends(check_rate_limit),
 ):
     """List delivery attempts only when the outbox event belongs to this tenant."""
-    notification = db.get_product_alert_notification_outbox(
-        user["tenant_id"], limit=100
+    attempts = db.get_product_alert_notification_attempts(
+        user["tenant_id"], notification_id
     )
-    if not any(item["id"] == notification_id for item in notification):
+    if attempts is None:
         raise HTTPException(status_code=404, detail="Notification not found for this tenant")
-    return {
-        "attempts": db.get_product_alert_notification_attempts(
-            user["tenant_id"], notification_id
-        )
-    }
+    return {"attempts": attempts}
 
 
 @app.post("/models/train")
