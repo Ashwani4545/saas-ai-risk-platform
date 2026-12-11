@@ -1,6 +1,4 @@
 """Tests for tenant-scoped API-key creation, quota changes and lifecycle."""
-import hashlib
-
 from fastapi.testclient import TestClient
 
 from api.main import app
