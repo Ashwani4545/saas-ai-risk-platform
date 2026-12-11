@@ -131,7 +131,14 @@ def require_role(required_role: str):
 
 def require_permission(permission: str):
     async def permission_checker(user: Dict = Depends(get_current_user)):
-        if permission not in user.get("roles", []) and "admin" not in user.get("roles", []):
+        roles = user.get("roles", [])
+        # The built-in JWT "user" role is read-only; API-key scopes stay explicit.
+        has_permission = (
+            permission in roles
+            or "admin" in roles
+            or (permission == "read" and user.get("auth_method") == "jwt" and "user" in roles)
+        )
+        if not has_permission:
             raise AuthorizationError(f"Permission '{permission}' required")
         return user
     return permission_checker
