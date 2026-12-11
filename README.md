@@ -764,9 +764,21 @@ Authentication can be switched between API Key, JWT Token (with in-dashboard log
 
 ## Product QR Verification
 
-Product QR codes contain a standard browser-openable URL in the form `/verify/{tenant_id}/{serial}`. Scanning with a normal phone camera opens a public, read-only verification page. The page confirms whether the serial is registered, but it does not prove that the physical item or QR label has not been cloned; use the authenticated `POST /scan` endpoint for scan-risk analysis.
+Product QR codes contain a standard browser-openable URL in the form `/verify/{tenant_id}/{serial}?sig={signature}`. The signature is an HMAC-SHA256 over the tenant ID and serial. The public, read-only verification page rejects missing or modified signatures before checking the product registry. This proves the URL was issued by this platform and has not been altered; it does not prove that the physical item or QR label has not been cloned. Use the authenticated `POST /scan` endpoint for scan-risk analysis.
 
-Set `PUBLIC_VERIFICATION_BASE_URL` to the externally reachable origin before generating production QR codes (for example, `https://verify.example.com`). Production startup rejects a non-HTTPS value. The development default is `http://localhost:8000`.
+The authenticated `POST /scan` endpoint also applies a deterministic location-anomaly rule: if consecutive scans imply travel faster than 900 km/h, the response flags `location_anomaly_detected`, sets `risk_override_applied`, and raises the risk assessment to at least 0.95. This is a review signal, not definitive proof of counterfeiting; unusual legitimate logistics can also require investigation.
+
+
+For tenant-scoped reporting, call `GET /products/scan-analytics` with authentication. The endpoint accepts `window_hours` (1–720, default 24) and `limit` (1–100, default 20), and returns total scans, unique products, products scanned at least twice, approximate unique locations (GPS coordinates rounded to four decimal places), and the most frequently scanned products. Every query is filtered by the authenticated tenant; callers cannot select another tenant through a request parameter.
+
+```bash
+curl "http://localhost:8000/products/scan-analytics?window_hours=24&limit=20" \
+  -H "X-API-Key: demo-api-key-tenant1"
+```
+
+Set `PUBLIC_VERIFICATION_BASE_URL` to the externally reachable HTTPS origin before generating production QR codes (for example, `https://verify.example.com`). Production startup rejects a non-HTTPS value. The development default is `http://localhost:8000`.
+
+Set a dedicated `PRODUCT_QR_SIGNING_KEY` in production. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Production requires at least 32 characters. Do not reuse `JWT_SECRET_KEY`. Keep this key stable: changing it invalidates already printed QR codes unless a key-rotation strategy is implemented. The development fallback is not suitable for deployment.
 
 ---
 
@@ -781,6 +793,7 @@ All configuration is via environment variables:
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker address(es) |
 | `API_BASE_URL` | `http://localhost:8000` | Used by the Streamlit app to reach the API |
 | `PUBLIC_VERIFICATION_BASE_URL` | `http://localhost:8000` | Public origin embedded in product QR codes; set to your HTTPS verification domain in production |
+| `PRODUCT_QR_SIGNING_KEY` | Development-only fallback | Dedicated HMAC key for product QR signatures; required (32+ characters) in production |
 
 In Docker Compose these are set in the `environment` blocks of each service definition.
 

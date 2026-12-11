@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.config import DATABASE_PATH, SEED_DEMO_DATA
@@ -93,6 +93,8 @@ def init_db():
             );
 
             CREATE INDEX IF NOT EXISTS idx_scan_events_serial ON scan_events(serial);
+            CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_scanned_at
+                ON scan_events(tenant_id, serial, scanned_at);
             """
         )
 
@@ -209,6 +211,63 @@ def get_predictions_for_tenant(tenant_id: str, limit: int = 100) -> List[Dict[st
             (tenant_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+def get_scan_analytics(tenant_id: str, window_hours: int = 24, limit: int = 20) -> Dict[str, Any]:
+    """Aggregate scan activity without ever crossing the tenant boundary.
+
+    Locations are rounded to four decimal places before counting so tiny GPS
+    jitter does not inflate the distinct-location metric.
+    """
+    if not 1 <= window_hours <= 720:
+        raise ValueError("window_hours must be between 1 and 720")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=window_hours)).isoformat()
+    with get_conn() as conn:
+        summary = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_scans,
+                COUNT(DISTINCT serial) AS unique_products,
+                COUNT(DISTINCT CASE WHEN serial IN (
+                    SELECT serial FROM scan_events
+                    WHERE tenant_id = ? AND scanned_at >= ?
+                    GROUP BY serial HAVING COUNT(*) >= 2
+                ) THEN serial END) AS repeated_products,
+                COUNT(DISTINCT printf('%.4f,%.4f', latitude, longitude)) AS unique_locations
+            FROM scan_events
+            WHERE tenant_id = ? AND scanned_at >= ?
+            """,
+            (tenant_id, cutoff, tenant_id, cutoff),
+        ).fetchone()
+        repeated = conn.execute(
+            """
+            SELECT
+                s.serial,
+                COALESCE(p.product_name, 'Unknown product') AS product_name,
+                COUNT(*) AS scan_count,
+                COUNT(DISTINCT printf('%.4f,%.4f', s.latitude, s.longitude)) AS unique_locations,
+                MAX(s.scanned_at) AS latest_scan_at
+            FROM scan_events AS s
+            LEFT JOIN products AS p
+                ON p.serial = s.serial AND p.tenant_id = s.tenant_id
+            WHERE s.tenant_id = ? AND s.scanned_at >= ?
+            GROUP BY s.serial, p.product_name
+            HAVING COUNT(*) >= 2
+            ORDER BY scan_count DESC, latest_scan_at DESC
+            LIMIT ?
+            """,
+            (tenant_id, cutoff, limit),
+        ).fetchall()
+
+    return {
+        "tenant_id": tenant_id,
+        "window_hours": window_hours,
+        "summary": dict(summary),
+        "repeated_products": [dict(row) for row in repeated],
+    }
 
 
 # --- Products & scans (product authenticity domain) --------------------------
