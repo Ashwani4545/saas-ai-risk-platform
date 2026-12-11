@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 from html import escape
 
-from fastapi import FastAPI, Depends, Response, HTTPException
+from fastapi import FastAPI, Depends, Response, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -412,6 +412,16 @@ async def get_product_scan_history(serial: str, user: Dict = Depends(check_rate_
     if not product or product["tenant_id"] != tenant_id:
         raise HTTPException(status_code=404, detail="Product not found for this tenant")
     return {"serial": serial, "product_name": product["product_name"], "history": db.get_scan_history(serial, tenant_id)}
+
+
+@app.get("/products/scan-analytics")
+async def get_tenant_scan_analytics(
+    window_hours: int = Query(default=24, ge=1, le=720),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: Dict = Depends(check_rate_limit),
+):
+    """Return scan activity for the authenticated tenant only."""
+    return db.get_scan_analytics(user["tenant_id"], window_hours=window_hours, limit=limit)
 
 
 @app.post("/models/train")
