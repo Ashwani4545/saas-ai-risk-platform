@@ -386,7 +386,7 @@ async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(re
     feature_vector = feature_store.get_feature_vector(request.customer_id, tenant_id)
 
     model_version = choose_model(request.customer_id)
-    model = get_model(model_version)
+    model = get_model(model_version, tenant_id=tenant_id)
     prediction = model.predict(feature_vector)
 
     result = await explain_prediction(prediction["risk_class"], prediction["risk_score"], features)
