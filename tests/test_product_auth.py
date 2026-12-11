@@ -8,6 +8,12 @@ from product_auth.qr_service import generate_serial, generate_qr_svg, sign_produ
 from core import db
 
 client = TestClient(app)
+
+
+def test_local_demo_tenant_key_has_product_write_scope():
+    key = db.get_api_key("demo-api-key-tenant1")
+    assert key is not None
+    assert "write" in key["permissions"].split(",")
 AUTH_1 = {"X-API-Key": "demo-api-key-tenant1"}
 AUTH_2 = {"X-API-Key": "demo-api-key-tenant2"}
 

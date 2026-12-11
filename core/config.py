@@ -45,7 +45,7 @@ KAFKA_CONNECT_TIMEOUT_SECONDS = float(os.getenv("KAFKA_CONNECT_TIMEOUT_SECONDS",
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 
 # Seed a demo tenant/user only when explicitly enabled - keeps prod DBs clean.
-SEED_DEMO_DATA = os.getenv("SEED_DEMO_DATA", "true").lower() == "true"
+SEED_DEMO_DATA = os.getenv("SEED_DEMO_DATA", "false" if ENV == "production" else "true").lower() == "true"
 
 # Public origin embedded in product QR codes. Configure the HTTPS domain in production.
 PUBLIC_VERIFICATION_BASE_URL = os.getenv("PUBLIC_VERIFICATION_BASE_URL", "http://localhost:8000").rstrip("/")

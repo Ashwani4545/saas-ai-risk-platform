@@ -43,6 +43,10 @@ class _PostgresConnection:
         self._connection = connection
 
     def execute(self, query, params=()):
+        # psycopg starts a transaction on the first statement; SELECT 1 is the
+        # PostgreSQL equivalent of SQLite's explicit BEGIN IMMEDIATE boundary.
+        if query.strip().upper() == "BEGIN IMMEDIATE":
+            query = "SELECT 1"
         return self._connection.execute(_prepare_postgres_sql(query), params)
 
     def executescript(self, script):
@@ -329,6 +333,16 @@ def _seed_demo_data():
     with get_conn() as conn:
         existing = conn.execute("SELECT COUNT(*) AS c FROM tenants").fetchone()["c"]
         if existing > 0:
+            # Keep the built-in local demo key aligned with the product demo UI.
+            # This only runs when SEED_DEMO_DATA is enabled; revoked keys stay revoked.
+            conn.execute(
+                "UPDATE api_keys SET permissions = ? "
+                "WHERE tenant_id = ? AND api_key IN (?, ?) AND revoked_at IS NULL",
+                (
+                    "read,predict,write", "tenant_1",
+                    _hash_api_key("demo-api-key-tenant1"), "demo-api-key-tenant1",
+                ),
+            )
             return
 
         for tenant_id, name in [("admin", "Admin"), ("tenant_1", "Demo Tenant 1"), ("tenant_2", "Demo Tenant 2")]:
@@ -351,7 +365,7 @@ def _seed_demo_data():
         conn.execute(
             "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict", 1000, _now()),
+            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict,write", 1000, _now()),
         )
         conn.execute(
             "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
