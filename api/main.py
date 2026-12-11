@@ -151,6 +151,19 @@ async def create_api_key(user: Dict = Depends(require_role("admin"))):
     return {"api_key": api_key, "tenant_id": user["tenant_id"]}
 
 
+@app.get("/auth/api-keys/usage")
+async def get_api_key_usage(
+    window_hours: int = Query(default=24, ge=1, le=720),
+    limit: int = Query(default=100, ge=1, le=100),
+    user: Dict = Depends(require_role("admin")),
+):
+    """Return API-key usage analytics for the authenticated tenant only."""
+    return db.get_api_key_usage_analytics(
+        user["tenant_id"], window_hours=window_hours, limit=limit
+    )
+
+
+
 def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.ndarray:
     feature_store = get_feature_store()
     if body.features:
