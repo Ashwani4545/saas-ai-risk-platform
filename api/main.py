@@ -523,7 +523,7 @@ async def update_product_alert_notification_settings(
     if request.min_severity not in {"high", "critical"}:
         raise HTTPException(status_code=422, detail="min_severity must be high or critical")
     if request.email_recipient is not None and not re.fullmatch(
-        r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", request.email_recipient
+        r"[^@\s]+@[^@\s]+\.[^@\s]+", request.email_recipient
     ):
         raise HTTPException(status_code=422, detail="email_recipient must be a valid email address")
     return db.update_product_alert_notification_settings(
