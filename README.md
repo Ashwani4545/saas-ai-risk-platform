@@ -788,6 +788,9 @@ All configuration is via environment variables:
 |---|---|---|
 | `JWT_SECRET_KEY` | `your-secret-key-change-in-production` | Secret used to sign JWT tokens. **Change before deploying.** |
 | `DATABASE_URL` | Unset (SQLite at `data/app.db`) | Optional PostgreSQL connection URL; set for shared, multi-instance persistence |
+| `POSTGRES_POOL_MIN_SIZE` | `1` | Minimum number of idle PostgreSQL connections per application process |
+| `POSTGRES_POOL_MAX_SIZE` | `10` | Maximum number of PostgreSQL connections per application process |
+| `POSTGRES_POOL_TIMEOUT_SECONDS` | `5` | Maximum wait for a pooled connection
 | `MLFLOW_TRACKING_URI` | `sqlite:///mlflow.db` | MLflow backend store URI |
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker address(es) |
 | `API_BASE_URL` | `http://localhost:8000` | Used by the Streamlit app to reach the API |
@@ -797,7 +800,9 @@ All configuration is via environment variables:
 
 In Docker Compose, the API uses the included PostgreSQL 16 service by default. Set `POSTGRES_PASSWORD` in `.env` to a strong value before exposing the stack; the Compose fallback is for local development only. Set `SEED_DEMO_DATA=false` for production deployments.
 
-For a direct local run, leave `DATABASE_URL` unset to keep using SQLite. To use PostgreSQL outside Compose, set:
+For a direct local run, leave `DATABASE_URL` unset to keep using SQLite. PostgreSQL mode uses a process-wide psycopg connection pool; defaults are 1–10 connections per process with a 5-second acquisition timeout. Tune `POSTGRES_POOL_MIN_SIZE`, `POSTGRES_POOL_MAX_SIZE`, and `POSTGRES_POOL_TIMEOUT_SECONDS` for the deployment. Size the maximum across all API and worker replicas so their combined pool limits stay below the database's connection budget. SQLite mode is unchanged.
+
+To use PostgreSQL outside Compose, set:
 
 ```bash
 export DATABASE_URL="postgresql://risk_platform:YOUR_PASSWORD@localhost:5432/risk_platform"
