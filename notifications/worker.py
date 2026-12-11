@@ -76,7 +76,7 @@ def process_notification_batch(
                 item["id"], item["attempts"], str(exc)
             )
         else:
-            db.mark_product_alert_notification_sent(item["id"])
+            db.mark_product_alert_notification_sent(item["id"], item["attempts"])
     return len(claimed)
 
 
