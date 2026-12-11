@@ -62,8 +62,11 @@ def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
     user = db.get_user(username)
     if not user or not user.get("is_active"):
         return None
-    if not db.verify_password(password, user["password_hash"]):
+    stored_hash = user["password_hash"]
+    if not db.verify_password(password, stored_hash):
         return None
+    if not stored_hash.startswith("pbkdf2_sha256$"):
+        db.update_user_password_hash(username, db._hash_password(password))
     user["roles"] = user["roles"].split(",")
     return user
 
