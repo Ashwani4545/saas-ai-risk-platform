@@ -14,7 +14,7 @@ from loguru import logger
 
 from multi_tenant.tenant_middleware import get_tenant_id  # kept for the /demo route only
 from ab_testing.ab_engine import choose_model, log_ab_result
-from models.risk_model import get_model, train_and_save_models
+from models.risk_model import get_model
 from feature_store.feature_service import get_feature_store, FEATURE_COLUMNS
 from vector_store.faiss_store import get_vector_store
 from messaging.kafka_service import get_kafka_producer
@@ -655,9 +655,20 @@ async def list_product_alert_notification_attempts(
 
 @app.post("/models/train")
 async def train_models(user: Dict = Depends(require_role("admin"))):
-    try:
-        metrics_out = train_and_save_models()
-        return {"status": "Models trained and saved successfully", "metrics": metrics_out}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """Prevent tenant admins from training the shared cross-tenant model.
+
+    The current offline training pipeline aggregates feature rows from every
+    tenant into one global artifact. A tenant-scoped admin credential must
+    never trigger that aggregation. Training remains available through the
+    trusted offline CLI until tenant-isolated datasets and model artifacts
+    are implemented.
+    """
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Tenant administrators cannot initiate shared model training. "
+            "Use the trusted offline training workflow; tenant-isolated "
+            "training is not yet available."
+        ),
+    )
 
