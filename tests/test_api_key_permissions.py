@@ -69,3 +69,20 @@ def test_managed_key_creation_accepts_write_scope():
     assert response.status_code == 200
     assert response.json()["permissions"] == ["read", "write"]
     assert db.get_api_key(response.json()["api_key"])["permissions"] == "read,write"
+
+
+def test_builtin_jwt_user_role_is_read_only():
+    login = client.post(
+        "/auth/login", json={"username": "user1", "password": "user123"}
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    allowed = client.get("/products/alerts", headers=headers)
+    denied = client.post(
+        "/products/register",
+        json={"product_name": "JWT Read Only Product"},
+        headers=headers,
+    )
+
+    assert allowed.status_code == 200
+    assert denied.status_code == 403
