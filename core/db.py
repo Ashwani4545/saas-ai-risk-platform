@@ -6,6 +6,7 @@ while still being a real persistence layer instead of process-memory dicts that
 reset on every restart.
 """
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -91,6 +92,25 @@ def init_db():
                 longitude REAL NOT NULL,
                 scanned_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS product_scan_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                serial TEXT NOT NULL,
+                alert_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                risk_score REAL NOT NULL,
+                message TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_status_created
+                ON product_scan_alerts(tenant_id, status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_serial
+                ON product_scan_alerts(tenant_id, serial);
 
             CREATE INDEX IF NOT EXISTS idx_scan_events_serial ON scan_events(serial);
             CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_scanned_at
@@ -301,6 +321,103 @@ def get_scan_analytics(tenant_id: str, window_hours: int = 24, limit: int = 20) 
         "summary": dict(summary),
         "repeated_products": [dict(row) for row in repeated],
     }
+
+
+# --- Persistent product fraud alerts ----------------------------------------
+
+def create_product_scan_alert(
+    tenant_id: str,
+    serial: str,
+    alert_type: str,
+    severity: str,
+    risk_score: float,
+    message: str,
+    details: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Persist one risk event for the owning tenant."""
+    if severity not in {"high", "critical"}:
+        raise ValueError("severity must be high or critical")
+    now = _now()
+    with get_conn() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO product_scan_alerts
+                (tenant_id, serial, alert_type, severity, risk_score, message,
+                 details_json, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+            """,
+            (tenant_id, serial, alert_type, severity, float(risk_score),
+             message, json.dumps(details, sort_keys=True), now, now),
+        )
+        alert_id = cursor.lastrowid
+        row = conn.execute(
+            "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
+            (alert_id, tenant_id),
+        ).fetchone()
+    result = dict(row)
+    result["details"] = json.loads(result.pop("details_json"))
+    return result
+
+
+def get_product_scan_alerts(
+    tenant_id: str, status: Optional[str] = None, limit: int = 50
+) -> List[Dict[str, Any]]:
+    """List alerts for one tenant only; optional status filter."""
+    if status is not None and status not in {"open", "acknowledged", "resolved"}:
+        raise ValueError("invalid alert status")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    with get_conn() as conn:
+        if status:
+            rows = conn.execute(
+                """
+                SELECT * FROM product_scan_alerts
+                WHERE tenant_id = ? AND status = ?
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                (tenant_id, status, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM product_scan_alerts
+                WHERE tenant_id = ?
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                (tenant_id, limit),
+            ).fetchall()
+    results = []
+    for row in rows:
+        item = dict(row)
+        item["details"] = json.loads(item.pop("details_json"))
+        results.append(item)
+    return results
+
+
+def update_product_scan_alert_status(
+    tenant_id: str, alert_id: int, status: str
+) -> Optional[Dict[str, Any]]:
+    """Update an alert only when it belongs to the authenticated tenant."""
+    if status not in {"acknowledged", "resolved"}:
+        raise ValueError("status must be acknowledged or resolved")
+    with get_conn() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE product_scan_alerts
+            SET status = ?, updated_at = ?
+            WHERE id = ? AND tenant_id = ?
+            """,
+            (status, _now(), alert_id, tenant_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
+            (alert_id, tenant_id),
+        ).fetchone()
+    result = dict(row)
+    result["details"] = json.loads(result.pop("details_json"))
+    return result
 
 
 # --- Products & scans (product authenticity domain) --------------------------
