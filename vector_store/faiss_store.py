@@ -13,6 +13,8 @@ import pickle
 import threading
 from typing import List, Optional, Dict, Any
 
+from core.tenancy import validate_tenant_id
+
 INDEX_ROOT = "data/faiss_index"
 
 
@@ -20,7 +22,7 @@ class VectorStore:
     """Vector store for one tenant's customer risk embeddings."""
 
     def __init__(self, tenant_id: str, dimension: int = 8):
-        self.tenant_id = tenant_id
+        self.tenant_id = validate_tenant_id(tenant_id)
         self.dimension = dimension
         self.index = faiss.IndexFlatL2(dimension)
         self.id_map: Dict[int, int] = {}
