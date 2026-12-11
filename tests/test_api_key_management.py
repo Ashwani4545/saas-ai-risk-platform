@@ -113,3 +113,37 @@ def test_quota_and_permission_validation():
         json={"permissions": ["read", "read"], "rate_limit_per_minute": 10},
     )
     assert duplicate_permission.status_code == 422
+
+
+def test_security_audit_events_are_tenant_scoped_and_never_include_key_material():
+    headers = _admin_token()
+    created = client.post(
+        "/auth/api-keys",
+        headers=headers,
+        json={"permissions": ["read"], "rate_limit_per_minute": 17},
+    )
+    assert created.status_code == 200
+    raw_key = created.json()["api_key"]
+
+    own_events = client.get("/auth/audit-events", headers=headers)
+    assert own_events.status_code == 200
+    events = own_events.json()["events"]
+    actions = [event["action"] for event in events]
+    assert "auth.login.success" in actions
+    assert "api_key.created" in actions
+    assert raw_key not in str(events)
+
+    db.record_security_audit_event(
+        "tenant_1", "tenant-admin", "api_key.revoked", "0123456789abcdef"
+    )
+    refreshed = client.get("/auth/audit-events", headers=headers).json()["events"]
+    assert all(event["tenant_id"] == "admin" for event in refreshed)
+    assert not any(event["actor"] == "tenant-admin" for event in refreshed)
+
+
+def test_security_audit_endpoint_bounds_pagination():
+    headers = _admin_token()
+    too_many = client.get("/auth/audit-events?limit=201", headers=headers)
+    assert too_many.status_code == 422
+    negative_offset = client.get("/auth/audit-events?offset=-1", headers=headers)
+    assert negative_offset.status_code == 422

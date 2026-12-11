@@ -928,6 +928,19 @@ The response is scoped to the authenticated administrator's tenant and reports a
 Operational note: SQLite serializes writes. This provides durable analytics for a single shared database deployment, but high-throughput multi-instance deployments should move this usage aggregation store to a shared transactional database.
 
 
+### Tenant security audit trail
+
+Successful logins and API-key lifecycle changes (create, quota update, revoke, rotate) are recorded in the persistent `security_audit_events` table. Events include the tenant, actor, action, non-secret key fingerprint where relevant, limited metadata, and timestamp. Raw API keys, passwords, bearer tokens, and request bodies are never written to the audit trail.
+
+Administrators can read only their own tenant's events:
+
+```bash
+curl "http://localhost:8000/auth/audit-events?limit=50&offset=0" \\
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+The endpoint returns newest events first, with a maximum page size of 200. Audit rows are tenant-filtered in the database query.
+
 ### API key management and quota controls (admin only)
 
 Administrators can create keys with a custom requests-per-minute quota, inspect
