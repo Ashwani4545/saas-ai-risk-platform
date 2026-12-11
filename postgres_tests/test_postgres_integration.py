@@ -1,7 +1,11 @@
 """Live PostgreSQL integration tests; skipped in the default SQLite CI matrix."""
+import os
+import sys
 import uuid
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.config import DATABASE_URL
 
