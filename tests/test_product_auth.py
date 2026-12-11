@@ -246,3 +246,76 @@ class TestProductHistoryEndpoint:
         assert own.status_code == 200
         assert len(own.json()["history"]) >= 1
         assert other.status_code == 404
+
+
+
+class TestPersistentProductAlerts:
+    def test_unregistered_scan_creates_tenant_scoped_alert(self):
+        response = client.post(
+            "/scan",
+            json={"serial": "PRD-UNKNOWN-ALERT", "latitude": DELHI[0], "longitude": DELHI[1]},
+            headers=AUTH_1,
+        )
+        assert response.status_code == 200
+        assert response.json()["alert"]["alert_type"] == "unregistered_serial"
+
+        own = client.get("/products/alerts", headers=AUTH_1)
+        other = client.get("/products/alerts", headers=AUTH_2)
+        assert any(a["serial"] == "PRD-UNKNOWN-ALERT" for a in own.json()["alerts"])
+        assert all(a["serial"] != "PRD-UNKNOWN-ALERT" for a in other.json()["alerts"])
+
+    def test_impossible_travel_creates_critical_alert(self):
+        reg = client.post(
+            "/products/register", json={"product_name": "Alert Test Watch"}, headers=AUTH_1
+        ).json()
+        serial = reg["product"]["serial"]
+        client.post(
+            "/scan", json={"serial": serial, "latitude": DELHI[0], "longitude": DELHI[1]},
+            headers=AUTH_1,
+        )
+        response = client.post(
+            "/scan", json={"serial": serial, "latitude": MUMBAI[0], "longitude": MUMBAI[1]},
+            headers=AUTH_1,
+        )
+        assert response.status_code == 200
+        assert response.json()["alert"]["severity"] == "critical"
+        assert response.json()["alert"]["status"] == "open"
+
+    def test_alert_status_can_be_updated_only_by_owning_tenant(self):
+        created = db.create_product_scan_alert(
+            tenant_id="tenant_1",
+            serial="PRD-ALERT-STATUS",
+            alert_type="test",
+            severity="high",
+            risk_score=0.85,
+            message="Test alert",
+            details={"source": "unit_test"},
+        )
+        alert_id = created["id"]
+
+        denied = client.patch(
+            f"/products/alerts/{alert_id}", json={"status": "resolved"}, headers=AUTH_2
+        )
+        updated = client.patch(
+            f"/products/alerts/{alert_id}", json={"status": "acknowledged"}, headers=AUTH_1
+        )
+        assert denied.status_code == 404
+        assert updated.status_code == 200
+        assert updated.json()["alert"]["status"] == "acknowledged"
+
+    def test_alert_status_rejects_invalid_transition_value(self):
+        created = db.create_product_scan_alert(
+            tenant_id="tenant_1",
+            serial="PRD-ALERT-INVALID",
+            alert_type="test",
+            severity="high",
+            risk_score=0.85,
+            message="Test alert",
+            details={},
+        )
+        response = client.patch(
+            f"/products/alerts/{created['id']}",
+            json={"status": "deleted"},
+            headers=AUTH_1,
+        )
+        assert response.status_code == 422

@@ -852,3 +852,25 @@ The following items should be addressed before deploying this platform to a prod
 - **Secrets management** — use a secrets manager (AWS Secrets Manager, Vault, etc.) rather than environment variables for sensitive values.
 - **CORS policy** — tighten the `allow_origins=["*"]` setting to the specific domains of your frontend.
 - **TLS termination** — place an HTTPS-terminating reverse proxy (nginx, Caddy, or a cloud load balancer) in front of the API and Streamlit services.
+
+
+### Persistent Product Fraud Alerts
+
+Suspicious product scans now create durable alert records in SQLite. Unregistered or cross-tenant serials create **critical** alerts; registered scans create alerts when the risk class is high or the risk score is at least 0.80. Impossible-travel alerts are marked critical. Alert records include the tenant, serial, signal type, risk score, evidence details, status, and timestamps.
+
+- `GET /products/alerts?status=open&limit=50` lists alerts for the authenticated tenant. Supported statuses: `open`, `acknowledged`, `resolved`.
+- `PATCH /products/alerts/{alert_id}` accepts `{"status":"acknowledged"}` or `{"status":"resolved"}`.
+- Alert listing and updates derive tenant scope from the authenticated principal. An alert belonging to another tenant returns 404.
+- Alerts are generated as review signals, not proof that a physical product is counterfeit. Operators should investigate the underlying evidence before taking action.
+
+Example:
+
+```bash
+curl "http://localhost:8000/products/alerts?status=open&limit=50" \
+  -H "X-API-Key: demo-api-key-tenant1"
+
+curl -X PATCH http://localhost:8000/products/alerts/123 \
+  -H "X-API-Key: demo-api-key-tenant1" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"acknowledged"}'
+```
