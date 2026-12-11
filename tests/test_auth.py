@@ -12,7 +12,7 @@ from auth.security import (
     validate_api_key,
     AuthenticationError
 )
-from core.db import verify_password
+from core.db import verify_password, _hash_password
 
 
 class TestAuthentication:
@@ -66,14 +66,22 @@ class TestAuthentication:
         
         assert result is None
     
-    def test_verify_password(self):
-        """Test password verification"""
-        import hashlib
+    def test_verify_password_supports_salted_pbkdf2(self):
         password = "testpassword"
-        hashed = hashlib.sha256(password.encode()).hexdigest()
-        
+        hashed = _hash_password(password)
+
+        assert hashed.startswith("pbkdf2_sha256$")
         assert verify_password(password, hashed) is True
         assert verify_password("wrong", hashed) is False
+
+    def test_verify_password_supports_legacy_sha256_for_login_migration(self):
+        import hashlib
+
+        password = "testpassword"
+        legacy_hash = hashlib.sha256(password.encode()).hexdigest()
+
+        assert verify_password(password, legacy_hash) is True
+        assert verify_password("wrong", legacy_hash) is False
 
 
 class TestTokenExpiry:
