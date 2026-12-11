@@ -67,6 +67,19 @@ def init_db():
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS api_key_usage_buckets (
+                tenant_id TEXT NOT NULL,
+                key_fingerprint TEXT NOT NULL,
+                bucket_start TEXT NOT NULL,
+                requests INTEGER NOT NULL DEFAULT 0,
+                allowed_requests INTEGER NOT NULL DEFAULT 0,
+                blocked_requests INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tenant_id, key_fingerprint, bucket_start)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_api_key_usage_tenant_bucket
+                ON api_key_usage_buckets(tenant_id, bucket_start);
+
             CREATE TABLE IF NOT EXISTS predictions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id TEXT NOT NULL,
@@ -891,3 +904,118 @@ def get_scan_history(serial: str, tenant_id: str, limit: int = 200) -> List[Dict
             (serial, tenant_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# --- API key usage analytics -------------------------------------------------
+
+def record_api_key_usage(tenant_id: str, key_fingerprint: str, allowed: bool) -> None:
+    """Increment a tenant/key-scoped minute bucket without storing secrets."""
+    if not tenant_id or not key_fingerprint or len(key_fingerprint) > 64:
+        raise ValueError("tenant_id and a valid key fingerprint are required")
+    bucket = datetime.now(timezone.utc).replace(second=0, microsecond=0).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO api_key_usage_buckets
+                (tenant_id, key_fingerprint, bucket_start, requests,
+                 allowed_requests, blocked_requests)
+            VALUES (?, ?, ?, 1, ?, ?)
+            ON CONFLICT(tenant_id, key_fingerprint, bucket_start) DO UPDATE SET
+                requests = requests + 1,
+                allowed_requests = allowed_requests + excluded.allowed_requests,
+                blocked_requests = blocked_requests + excluded.blocked_requests
+            """,
+            (tenant_id, key_fingerprint, bucket, int(allowed), int(not allowed)),
+        )
+
+
+def get_api_key_usage_analytics(
+    tenant_id: str, window_hours: int = 24, limit: int = 100
+) -> Dict[str, Any]:
+    """Return per-key request totals and hourly usage for one tenant."""
+    if not 1 <= window_hours <= 720:
+        raise ValueError("window_hours must be between 1 and 720")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(hours=window_hours)).isoformat()
+    current_bucket = now.replace(second=0, microsecond=0).isoformat()
+
+    with get_conn() as conn:
+        key_rows = conn.execute(
+            """
+            SELECT api_key, rate_limit, created_at, revoked_at
+            FROM api_keys WHERE tenant_id = ?
+            ORDER BY created_at DESC LIMIT ?
+            """,
+            (tenant_id, limit),
+        ).fetchall()
+        usage_rows = conn.execute(
+            """
+            SELECT key_fingerprint, bucket_start, requests,
+                   allowed_requests, blocked_requests
+            FROM api_key_usage_buckets
+            WHERE tenant_id = ? AND bucket_start >= ?
+            ORDER BY bucket_start ASC
+            """,
+            (tenant_id, cutoff),
+        ).fetchall()
+
+    usage_by_key = {}
+    for row in usage_rows:
+        fp = row["key_fingerprint"]
+        item = usage_by_key.setdefault(fp, {
+            "requests": 0, "allowed_requests": 0, "blocked_requests": 0,
+            "current_minute_requests": 0, "hourly": {},
+        })
+        item["requests"] += row["requests"]
+        item["allowed_requests"] += row["allowed_requests"]
+        item["blocked_requests"] += row["blocked_requests"]
+        if row["bucket_start"] == current_bucket:
+            item["current_minute_requests"] += row["requests"]
+        hour = row["bucket_start"][:13] + ":00:00+00:00"
+        series = item["hourly"].setdefault(hour, {
+            "requests": 0, "allowed_requests": 0, "blocked_requests": 0,
+        })
+        series["requests"] += row["requests"]
+        series["allowed_requests"] += row["allowed_requests"]
+        series["blocked_requests"] += row["blocked_requests"]
+
+    keys = []
+    for row in key_rows:
+        fingerprint = hashlib.sha256(row["api_key"].encode("utf-8")).hexdigest()[:24]
+        usage = usage_by_key.get(fingerprint, {
+            "requests": 0, "allowed_requests": 0, "blocked_requests": 0,
+            "current_minute_requests": 0, "hourly": {},
+        })
+        keys.append({
+            "fingerprint": fingerprint,
+            "rate_limit_per_minute": row["rate_limit"],
+            "created_at": row["created_at"],
+            "revoked_at": row["revoked_at"],
+            "status": "revoked" if row["revoked_at"] else "active",
+            "requests": usage["requests"],
+            "allowed_requests": usage["allowed_requests"],
+            "blocked_requests": usage["blocked_requests"],
+            "current_minute_requests": usage["current_minute_requests"],
+            "remaining_this_minute": max(
+                0, row["rate_limit"] - usage["current_minute_requests"]
+            ),
+            "hourly": [
+                {"hour": hour, **values}
+                for hour, values in sorted(usage["hourly"].items())
+            ],
+        })
+
+    totals = {
+        "requests": sum(item["requests"] for item in keys),
+        "allowed_requests": sum(item["allowed_requests"] for item in keys),
+        "blocked_requests": sum(item["blocked_requests"] for item in keys),
+    }
+    return {
+        "tenant_id": tenant_id,
+        "window_hours": window_hours,
+        "totals": totals,
+        "api_keys": keys,
+    }
