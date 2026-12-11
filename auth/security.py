@@ -224,3 +224,14 @@ async def check_rate_limit(request: Request, user: Dict = Depends(get_current_us
             headers={"Retry-After": "60"},
         )
     return user
+
+
+def require_api_permission(permission: str):
+    """Rate-limit requests and enforce explicit API-key permissions."""
+    async def permission_checker(user: Dict = Depends(check_rate_limit)):
+        if user.get("auth_method") == "api_key":
+            permissions = user.get("roles", [])
+            if permission not in permissions and "admin" not in permissions:
+                raise AuthorizationError(f"Permission '{permission}' required")
+        return user
+    return permission_checker
