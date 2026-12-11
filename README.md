@@ -983,4 +983,4 @@ Supported scopes are:
 - `write`: register products, submit scans and outcomes, and update alert or notification settings.
 - `admin`: administrative access, including key management and model training; this scope also satisfies read, predict and write checks.
 
-New managed keys default to the least-privilege `read,predict` scopes. Add `write` only when the integration needs to modify tenant data. JWT users continue to use their assigned roles, and the existing administrator role bypasses individual scope checks. A request missing the required scope receives HTTP 403; unauthorized requests are rejected before consuming the API-key rate-limit quota.
+New managed keys default to the least-privilege `read,predict` scopes. Add `write` only when the integration needs to modify tenant data. JWT users continue to use their assigned roles: the built-in `user` role receives read-only access, while the existing administrator role bypasses individual scope checks. A request missing the required scope receives HTTP 403; unauthorized requests are rejected before consuming the API-key rate-limit quota.
