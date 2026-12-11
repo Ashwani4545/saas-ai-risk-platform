@@ -20,6 +20,7 @@ import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import roc_auc_score, precision_score, recall_score, accuracy_score, f1_score
+from core.tenancy import validate_tenant_id
 
 MODEL_DIR = "models/trained"
 FEATURE_COLUMNS = [
@@ -35,12 +36,18 @@ FEATURE_COLUMNS = [
 
 
 class RiskModel:
-    def __init__(self, model_version: str = "model_A"):
+    def __init__(self, model_version: str = "model_A", tenant_id: Optional[str] = None):
         self.model_version = model_version
+        self.tenant_id = validate_tenant_id(tenant_id) if tenant_id is not None else None
         self.model = None
 
+    def _model_dir(self) -> str:
+        if self.tenant_id is None:
+            return MODEL_DIR
+        return os.path.join(MODEL_DIR, "tenants", self.tenant_id)
+
     def load(self):
-        path = f"{MODEL_DIR}/{self.model_version}.joblib"
+        path = os.path.join(self._model_dir(), f"{self.model_version}.joblib")
         if not os.path.exists(path):
             raise FileNotFoundError(
                 f"No trained model at {path}. Run `python -m models.risk_model` to train one first."
@@ -60,13 +67,16 @@ class RiskModel:
         }
 
 
-_models: Dict[str, RiskModel] = {}
+_models: Dict[tuple, RiskModel] = {}
 
 
-def get_model(model_version: str = "model_A") -> RiskModel:
-    if model_version not in _models:
-        _models[model_version] = RiskModel(model_version).load()
-    return _models[model_version]
+def get_model(model_version: str = "model_A", tenant_id: Optional[str] = None) -> RiskModel:
+    """Load tenant-specific artifacts when a tenant is supplied."""
+    normalized_tenant = validate_tenant_id(tenant_id) if tenant_id is not None else None
+    cache_key = (normalized_tenant, model_version)
+    if cache_key not in _models:
+        _models[cache_key] = RiskModel(model_version, normalized_tenant).load()
+    return _models[cache_key]
 
 
 def _evaluate(model, X_test, y_test) -> Dict[str, float]:
@@ -81,11 +91,18 @@ def _evaluate(model, X_test, y_test) -> Dict[str, float]:
     }
 
 
-def train_and_save_models(training_frame: Optional["pd.DataFrame"] = None) -> Dict[str, Dict]:
+def train_and_save_models(training_frame: Optional["pd.DataFrame"] = None, tenant_id: Optional[str] = None) -> Dict[str, Dict]:
+    """Train on one tenant slice, or globally only for trusted offline jobs."""
     from feature_store.feature_service import get_feature_store
 
+    if tenant_id is not None:
+        tenant_id = validate_tenant_id(tenant_id)
     if training_frame is None:
-        training_frame = get_feature_store().get_training_frame()
+        training_frame = get_feature_store().get_training_frame(tenant_id=tenant_id)
+    elif tenant_id is not None:
+        if "tenant_id" not in training_frame.columns:
+            raise ValueError("Tenant-scoped training requires a tenant_id column")
+        training_frame = training_frame[training_frame["tenant_id"] == tenant_id].copy()
 
     if training_frame is None or len(training_frame) == 0:
         raise ValueError("No training data available - run data/generate_features.py first")
@@ -95,22 +112,23 @@ def train_and_save_models(training_frame: Optional["pd.DataFrame"] = None) -> Di
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
 
-    os.makedirs(MODEL_DIR, exist_ok=True)
+    output_dir = os.path.join(MODEL_DIR, "tenants", tenant_id) if tenant_id is not None else MODEL_DIR
+    os.makedirs(output_dir, exist_ok=True)
     all_metrics = {}
 
     model_a = RandomForestClassifier(n_estimators=200, max_depth=8, random_state=42, class_weight="balanced")
     model_a.fit(X_train, y_train)
-    joblib.dump(model_a, f"{MODEL_DIR}/model_A.joblib")
+    joblib.dump(model_a, os.path.join(output_dir, "model_A.joblib"))
     all_metrics["model_A"] = _evaluate(model_a, X_test, y_test)
     print(f"Trained and saved model_A - {all_metrics['model_A']}")
 
     model_b = GradientBoostingClassifier(n_estimators=150, max_depth=3, random_state=42)
     model_b.fit(X_train, y_train)
-    joblib.dump(model_b, f"{MODEL_DIR}/model_B.joblib")
+    joblib.dump(model_b, os.path.join(output_dir, "model_B.joblib"))
     all_metrics["model_B"] = _evaluate(model_b, X_test, y_test)
     print(f"Trained and saved model_B - {all_metrics['model_B']}")
 
-    with open(f"{MODEL_DIR}/metrics.json", "w") as f:
+    with open(os.path.join(output_dir, "metrics.json"), "w") as f:
         json.dump(all_metrics, f, indent=2)
 
     return all_metrics

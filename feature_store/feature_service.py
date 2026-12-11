@@ -85,10 +85,16 @@ class FeatureStoreService:
         features = self.get_features(customer_id, tenant_id)
         return np.array([features[col] for col in FEATURE_COLUMNS])
 
-    def get_training_frame(self) -> pd.DataFrame:
-        """All tenants' features + labels, for offline model training only
-        (never exposed through the API)."""
-        return self._features_df
+    def get_training_frame(self, tenant_id: str = None) -> pd.DataFrame:
+        """Return a copy of training rows, optionally restricted to one tenant."""
+        if self._features_df is None:
+            return pd.DataFrame()
+        if tenant_id is None:
+            return self._features_df.copy()
+        tenant_id = validate_tenant_id(tenant_id)
+        if "tenant_id" not in self._features_df.columns:
+            return self._features_df.iloc[0:0].copy()
+        return self._features_df[self._features_df["tenant_id"] == tenant_id].copy()
 
 
 _feature_store = None
