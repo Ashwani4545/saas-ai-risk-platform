@@ -210,8 +210,8 @@ class TestTenantScanAnalyticsEndpoint:
         db.record_scan(serial, "tenant_1", DELHI[0], DELHI[1])
         db.record_scan(serial, "tenant_1", MUMBAI[0], MUMBAI[1])
 
-        own = client.get("/products/scan-analytics?window_hours=24&limit=10", headers=AUTH_1)
-        other = client.get("/products/scan-analytics?window_hours=24&limit=10", headers=AUTH_2)
+        own = client.get("/products/scan-analytics?window_hours=24&limit=100", headers=AUTH_1)
+        other = client.get("/products/scan-analytics?window_hours=24&limit=100", headers=AUTH_2)
 
         assert own.status_code == 200
         payload = own.json()
