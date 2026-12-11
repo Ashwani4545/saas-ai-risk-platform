@@ -39,6 +39,8 @@ def _test_workspace(tmp_path_factory):
     from models.risk_model import train_and_save_models
 
     train_and_save_models()
+    train_and_save_models(tenant_id="tenant_1")
+    train_and_save_models(tenant_id="tenant_2")
 
     from product_auth.data_generator import generate_and_persist_scan_data
     from product_auth.fraud_model import train_and_save_fraud_model
