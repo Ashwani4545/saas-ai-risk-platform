@@ -282,12 +282,12 @@ def _seed_demo_data():
         conn.execute(
             "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict", 1000, _now()),
+            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict,write", 1000, _now()),
         )
         conn.execute(
             "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (_hash_api_key("demo-api-key-tenant2"), "tenant_2", "read,predict,admin", 5000, _now()),
+            (_hash_api_key("demo-api-key-tenant2"), "tenant_2", "read,predict,write,admin", 5000, _now()),
         )
 
 
