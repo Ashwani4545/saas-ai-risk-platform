@@ -546,6 +546,24 @@ async def list_product_alert_notifications(
     }
 
 
+@app.get("/products/notifications/{notification_id}/attempts")
+async def list_product_alert_notification_attempts(
+    notification_id: int,
+    user: Dict = Depends(check_rate_limit),
+):
+    """List delivery attempts only when the outbox event belongs to this tenant."""
+    notification = db.get_product_alert_notification_outbox(
+        user["tenant_id"], limit=100
+    )
+    if not any(item["id"] == notification_id for item in notification):
+        raise HTTPException(status_code=404, detail="Notification not found for this tenant")
+    return {
+        "attempts": db.get_product_alert_notification_attempts(
+            user["tenant_id"], notification_id
+        )
+    }
+
+
 @app.post("/models/train")
 async def train_models(user: Dict = Depends(require_role("admin"))):
     try:
