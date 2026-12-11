@@ -70,10 +70,12 @@ def process_notification_batch(
             sender(recipient, item["payload"])
         except Exception as exc:
             db.mark_product_alert_notification_failed(
-                item["id"], item["attempts"], str(exc)
+                item["tenant_id"], item["id"], item["attempts"], str(exc)
             )
         else:
-            db.mark_product_alert_notification_sent(item["id"], item["attempts"])
+            db.mark_product_alert_notification_sent(
+                item["tenant_id"], item["id"], item["attempts"]
+            )
     return len(claimed)
 
 

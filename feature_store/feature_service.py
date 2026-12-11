@@ -13,6 +13,8 @@ import pandas as pd
 import numpy as np
 import os
 
+from core.tenancy import tenant_scoped_seed, validate_tenant_id
+
 FEATURES_PATH = "data/customer_features.parquet"
 
 FEATURE_COLUMNS = [
@@ -40,8 +42,9 @@ class FeatureStoreService:
 
     def get_features(self, customer_id: int, tenant_id: str) -> dict:
         """Get features for a customer, scoped to the requesting tenant."""
+        tenant_id = validate_tenant_id(tenant_id)
         if self._features_df is None or len(self._features_df) == 0:
-            return self._get_default_features(customer_id)
+            return self._get_default_features(customer_id, tenant_id)
 
         customer_data = self._features_df[
             (self._features_df["customer_id"] == customer_id) & (self._features_df["tenant_id"] == tenant_id)
@@ -51,7 +54,7 @@ class FeatureStoreService:
             # Either an unknown customer, or a real customer that belongs to
             # a different tenant - either way we don't leak it, we just
             # return deterministic defaults for this tenant's view.
-            return self._get_default_features(customer_id)
+            return self._get_default_features(customer_id, tenant_id)
 
         row = customer_data.iloc[0]
         return {
@@ -65,8 +68,8 @@ class FeatureStoreService:
             "credit_score": float(row["credit_score"]),
         }
 
-    def _get_default_features(self, customer_id: int) -> dict:
-        rng = np.random.default_rng(customer_id)
+    def _get_default_features(self, customer_id: int, tenant_id: str) -> dict:
+        rng = np.random.default_rng(tenant_scoped_seed(tenant_id, customer_id))
         return {
             "recency": float(rng.exponential(10)),
             "frequency": float(rng.poisson(5) + 1),
@@ -82,10 +85,16 @@ class FeatureStoreService:
         features = self.get_features(customer_id, tenant_id)
         return np.array([features[col] for col in FEATURE_COLUMNS])
 
-    def get_training_frame(self) -> pd.DataFrame:
-        """All tenants' features + labels, for offline model training only
-        (never exposed through the API)."""
-        return self._features_df
+    def get_training_frame(self, tenant_id: str = None) -> pd.DataFrame:
+        """Return a copy of training rows, optionally restricted to one tenant."""
+        if self._features_df is None:
+            return pd.DataFrame()
+        if tenant_id is None:
+            return self._features_df.copy()
+        tenant_id = validate_tenant_id(tenant_id)
+        if "tenant_id" not in self._features_df.columns:
+            return self._features_df.iloc[0:0].copy()
+        return self._features_df[self._features_df["tenant_id"] == tenant_id].copy()
 
 
 _feature_store = None

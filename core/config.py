@@ -32,6 +32,10 @@ JWT_SECRET_KEY = _JWT_SECRET_KEY
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 
+# Set DATABASE_URL for PostgreSQL deployments; unset keeps local SQLite.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if DATABASE_URL and not DATABASE_URL.startswith(("postgresql://", "postgres://")):
+    raise RuntimeError("DATABASE_URL must use postgresql:// or postgres://")
 DATABASE_PATH = os.getenv("DATABASE_PATH", "data/app.db")
 
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092").split(",")

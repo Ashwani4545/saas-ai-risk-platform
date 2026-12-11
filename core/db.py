@@ -15,35 +15,90 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from core.config import DATABASE_PATH, SEED_DEMO_DATA, PRODUCT_ALERT_DEDUP_WINDOW_MINUTES
+from core.config import DATABASE_PATH, DATABASE_URL, SEED_DEMO_DATA, PRODUCT_ALERT_DEDUP_WINDOW_MINUTES
+from core.tenancy import validate_tenant_id
 
 _lock = threading.Lock()
 
 
-def _connect() -> sqlite3.Connection:
+def _is_postgres() -> bool:
+    return DATABASE_URL.startswith(("postgresql://", "postgres://"))
+
+
+def _prepare_postgres_schema(schema_sql: str) -> str:
+    """Convert SQLite identity columns to PostgreSQL identity sequences."""
+    return schema_sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+
+
+def _prepare_postgres_sql(query: str) -> str:
+    query = query.replace("?", "%s")
+    query = query.replace("BEGIN IMMEDIATE", "BEGIN")
+    query = query.replace("ADD COLUMN ", "ADD COLUMN IF NOT EXISTS ")
+    query = query.replace("risk_score = MAX(risk_score, %s)", "risk_score = GREATEST(risk_score, %s)")
+    return query
+
+
+class _PostgresConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, query, params=()):
+        return self._connection.execute(_prepare_postgres_sql(query), params)
+
+    def executescript(self, script):
+        for statement in script.split(";"):
+            statement = statement.strip()
+            if statement:
+                self.execute(statement)
+
+    def commit(self):
+        self._connection.commit()
+
+    def close(self):
+        self._connection.close()
+
+
+def _connect():
+    if _is_postgres():
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:
+            raise RuntimeError("PostgreSQL DATABASE_URL requires psycopg. Install project requirements.") from exc
+        return _PostgresConnection(
+            psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=5)
+        )
     os.makedirs(os.path.dirname(DATABASE_PATH) or ".", exist_ok=True)
-    conn = sqlite3.connect(DATABASE_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DATABASE_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
 @contextmanager
 def get_conn():
-    with _lock:
+    if _is_postgres():
         conn = _connect()
         try:
             yield conn
             conn.commit()
         finally:
             conn.close()
+    else:
+        with _lock:
+            conn = _connect()
+            try:
+                yield conn
+                conn.commit()
+            finally:
+                conn.close()
 
 
 def init_db():
     """Create tables if they don't exist, and seed demo data once."""
     with get_conn() as conn:
-        conn.executescript(
-            """
+        schema_sql = """
             CREATE TABLE IF NOT EXISTS tenants (
                 tenant_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -77,6 +132,19 @@ def init_db():
                 blocked_requests INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (tenant_id, key_fingerprint, bucket_start)
             );
+
+            CREATE TABLE IF NOT EXISTS security_audit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_fingerprint TEXT,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_security_audit_tenant_created
+                ON security_audit_events(tenant_id, created_at DESC);
 
             CREATE INDEX IF NOT EXISTS idx_api_key_usage_tenant_bucket
                 ON api_key_usage_buckets(tenant_id, bucket_start);
@@ -175,17 +243,26 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_scanned_at
                 ON scan_events(tenant_id, serial, scanned_at);
             """
-        )
+        if _is_postgres():
+            schema_sql = _prepare_postgres_schema(schema_sql)
+        conn.executescript(schema_sql)
 
-        api_key_columns = {
-            row["name"] for row in conn.execute("PRAGMA table_info(api_keys)")
-        }
+        def _columns(table_name):
+            if _is_postgres():
+                rows = conn.execute(
+                    "SELECT column_name AS name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = ?",
+                    (table_name,),
+                ).fetchall()
+            else:
+                rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+            return {row["name"] for row in rows}
+
+        api_key_columns = _columns("api_keys")
         if "revoked_at" not in api_key_columns:
             conn.execute("ALTER TABLE api_keys ADD COLUMN revoked_at TEXT")
 
-        alert_columns = {
-            row["name"] for row in conn.execute("PRAGMA table_info(product_scan_alerts)")
-        }
+        alert_columns = _columns("product_scan_alerts")
         if "occurrence_count" not in alert_columns:
             conn.execute(
                 "ALTER TABLE product_scan_alerts "
@@ -200,21 +277,13 @@ def init_db():
                 "WHERE last_seen_at IS NULL"
             )
 
-        settings_columns = {
-            row["name"] for row in conn.execute(
-                "PRAGMA table_info(product_alert_notification_settings)"
-            )
-        }
+        settings_columns = _columns("product_alert_notification_settings")
         if "email_recipient" not in settings_columns:
             conn.execute(
                 "ALTER TABLE product_alert_notification_settings ADD COLUMN email_recipient TEXT"
             )
 
-        outbox_columns = {
-            row["name"] for row in conn.execute(
-                "PRAGMA table_info(product_alert_notification_outbox)"
-            )
-        }
+        outbox_columns = _columns("product_alert_notification_outbox")
         for column, definition in {
             "next_attempt_at": "TEXT",
             "last_error": "TEXT",
@@ -264,22 +333,23 @@ def _seed_demo_data():
 
         for tenant_id, name in [("admin", "Admin"), ("tenant_1", "Demo Tenant 1"), ("tenant_2", "Demo Tenant 2")]:
             conn.execute(
-                "INSERT OR IGNORE INTO tenants (tenant_id, name, created_at) VALUES (?, ?, ?)",
+                "INSERT INTO tenants (tenant_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                 (tenant_id, name, _now()),
             )
 
         conn.execute(
-            "INSERT OR IGNORE INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
-            "VALUES (?, ?, ?, ?, 1, ?)",
+            "INSERT INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT DO NOTHING",
             ("admin", _hash_password("admin123"), "admin", "admin,user", _now()),
         )
         conn.execute(
-            "INSERT OR IGNORE INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
-            "VALUES (?, ?, ?, ?, 1, ?)",
+            "INSERT INTO users (username, password_hash, tenant_id, roles, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT DO NOTHING",
             ("user1", _hash_password("user123"), "tenant_1", "user", _now()),
         )
 
         conn.execute(
+<<<<<<< HEAD
             "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
             (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict,write", 1000, _now()),
@@ -288,6 +358,16 @@ def _seed_demo_data():
             "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
             (_hash_api_key("demo-api-key-tenant2"), "tenant_2", "read,predict,write,admin", 5000, _now()),
+=======
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict", 1000, _now()),
+        )
+        conn.execute(
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            (_hash_api_key("demo-api-key-tenant2"), "tenant_2", "read,predict,admin", 5000, _now()),
+>>>>>>> origin/main
         )
 
 
@@ -322,6 +402,7 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 
 
 def create_user(username: str, password: str, tenant_id: str, roles: List[str]) -> Dict[str, Any]:
+    tenant_id = validate_tenant_id(tenant_id)
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO tenants (tenant_id, name, created_at) VALUES (?, ?, ?) "
@@ -621,6 +702,7 @@ def create_product_scan_alert(
                      details_json, status, created_at, updated_at,
                      occurrence_count, last_seen_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, ?)
+                RETURNING id
                 """,
                 (
                     tenant_id, serial, alert_type, severity, float(risk_score),
@@ -629,7 +711,7 @@ def create_product_scan_alert(
             )
             row = conn.execute(
                 "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
-                (cursor.lastrowid, tenant_id),
+                (cursor.fetchone()["id"], tenant_id),
             ).fetchone()
             result = dict(row)
             result["deduplicated"] = False
@@ -767,7 +849,8 @@ def claim_pending_product_alert_notifications(
                    (next_attempt_at IS NULL OR next_attempt_at <= ?))
                OR (status = 'processing' AND processing_started_at <= ?)
             ORDER BY created_at, id LIMIT ?
-            """,
+            """
+            + (" FOR UPDATE SKIP LOCKED" if _is_postgres() else ""),
             (now, stale_before, limit),
         ).fetchall()
         for row in rows:
@@ -803,12 +886,13 @@ def claim_pending_product_alert_notifications(
                 INSERT INTO product_alert_notification_attempts
                     (notification_id, tenant_id, attempt_number, status, started_at)
                 VALUES (?, ?, ?, 'processing', ?)
+                RETURNING id
                 """,
                 (row["id"], row["tenant_id"], attempt_number, now),
             )
             item = dict(row)
             item["attempts"] = attempt_number
-            item["attempt_id"] = attempt_cursor.lastrowid
+            item["attempt_id"] = attempt_cursor.fetchone()["id"]
             item["payload"] = json.loads(item.pop("payload_json"))
             settings = conn.execute(
                 "SELECT email_recipient FROM product_alert_notification_settings "
@@ -820,33 +904,46 @@ def claim_pending_product_alert_notifications(
     return claimed
 
 
-def mark_product_alert_notification_sent(notification_id: int, attempts: int) -> None:
+def mark_product_alert_notification_sent(
+    tenant_id: str, notification_id: int, attempts: int
+) -> bool:
+    """Mark delivery only when tenant and current lease attempt both match."""
+    tenant_id = validate_tenant_id(tenant_id)
     now = _now()
     with get_conn() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE product_alert_notification_outbox
             SET status = 'sent', sent_at = ?, updated_at = ?,
                 last_error = NULL, next_attempt_at = NULL,
                 processing_started_at = NULL
-            WHERE id = ? AND status = 'processing'
+            WHERE id = ? AND tenant_id = ? AND attempts = ? AND status = 'processing'
             """,
-            (now, now, notification_id),
+            (now, now, notification_id, tenant_id, attempts),
         )
+        if cursor.rowcount != 1:
+            return False
         conn.execute(
             """
             UPDATE product_alert_notification_attempts
             SET status = 'sent', completed_at = ?, error = NULL
-            WHERE notification_id = ? AND attempt_number = ? AND status = 'processing'
+            WHERE notification_id = ? AND tenant_id = ?
+              AND attempt_number = ? AND status = 'processing'
             """,
-            (now, notification_id, attempts),
+            (now, notification_id, tenant_id, attempts),
         )
+    return True
 
 
 def mark_product_alert_notification_failed(
-    notification_id: int, attempts: int, error: str, max_attempts: int = 5
-) -> None:
-    """Schedule exponential retry, or move the event to terminal failed state."""
+    tenant_id: str,
+    notification_id: int,
+    attempts: int,
+    error: str,
+    max_attempts: int = 5,
+) -> bool:
+    """Schedule retry only for the matching tenant's active lease attempt."""
+    tenant_id = validate_tenant_id(tenant_id)
     if max_attempts < 1:
         raise ValueError("max_attempts must be positive")
     now_dt = datetime.now(timezone.utc)
@@ -857,30 +954,33 @@ def mark_product_alert_notification_failed(
         now_dt + timedelta(seconds=delay_seconds)
     ).isoformat()
     with get_conn() as conn:
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE product_alert_notification_outbox
             SET status = ?, next_attempt_at = ?, last_error = ?,
                 processing_started_at = NULL, updated_at = ?
-            WHERE id = ? AND status = 'processing'
+            WHERE id = ? AND tenant_id = ? AND attempts = ? AND status = 'processing'
             """,
             (
                 "failed" if terminal else "pending", next_attempt,
-                str(error)[:500], now, notification_id,
+                str(error)[:500], now, notification_id, tenant_id, attempts,
             ),
         )
+        if cursor.rowcount != 1:
+            return False
         conn.execute(
             """
             UPDATE product_alert_notification_attempts
             SET status = ?, completed_at = ?, error = ?
-            WHERE notification_id = ? AND attempt_number = ? AND status = 'processing'
+            WHERE notification_id = ? AND tenant_id = ?
+              AND attempt_number = ? AND status = 'processing'
             """,
             (
                 "failed" if terminal else "retry_scheduled", now,
-                str(error)[:500], notification_id, attempts,
+                str(error)[:500], notification_id, tenant_id, attempts,
             ),
         )
-
+    return True
 
 def get_product_alert_notification_attempts(
     tenant_id: str, notification_id: int
@@ -1118,3 +1218,58 @@ def get_api_key_usage_analytics(
         "totals": totals,
         "api_keys": keys,
     }
+
+
+# --- Tenant security audit trail --------------------------------------------
+
+def record_security_audit_event(
+    tenant_id: str,
+    actor: str,
+    action: str,
+    target_fingerprint: Optional[str] = None,
+    details: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Persist security metadata only; never pass raw credentials or tokens."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not actor or len(actor) > 128 or not action or len(action) > 64:
+        raise ValueError("actor and action are required and must be bounded")
+    if target_fingerprint is not None and (
+        len(target_fingerprint) > 64
+        or not all(ch in "0123456789abcdef" for ch in target_fingerprint)
+    ):
+        raise ValueError("target_fingerprint must be a lowercase hexadecimal fingerprint")
+    safe_details = details or {}
+    if not isinstance(safe_details, dict):
+        raise ValueError("details must be an object")
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO security_audit_events
+               (tenant_id, actor, action, target_fingerprint, details_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (tenant_id, actor, action, target_fingerprint,
+             json.dumps(safe_details, sort_keys=True), _now()),
+        )
+
+
+def get_security_audit_events(
+    tenant_id: str, limit: int = 50, offset: int = 0
+) -> List[Dict[str, Any]]:
+    """Read audit events for one tenant only; newest events are returned first."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not 1 <= limit <= 200 or offset < 0:
+        raise ValueError("limit must be 1-200 and offset must be non-negative")
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id, tenant_id, actor, action, target_fingerprint,
+                      details_json, created_at
+               FROM security_audit_events
+               WHERE tenant_id = ?
+               ORDER BY id DESC LIMIT ? OFFSET ?""",
+            (tenant_id, limit, offset),
+        ).fetchall()
+    events = []
+    for row in rows:
+        item = dict(row)
+        item["details"] = json.loads(item.pop("details_json"))
+        events.append(item)
+    return events

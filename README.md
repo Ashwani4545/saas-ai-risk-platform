@@ -542,16 +542,9 @@ curl http://localhost:8000/ab/stats \
 
 #### `POST /models/train`
 
-Retrain both `model_A` and `model_B` on fresh synthetic data and persist them to disk. **Admin role required.**
+Tenant administrators can train models using only their own tenant's feature rows. The tenant ID is derived from the authenticated principal; clients cannot select another tenant. Model artifacts and metrics are written to `models/trained/tenants/{tenant_id}/`, separate from trusted global offline artifacts.
 
-```bash
-curl -X POST http://localhost:8000/models/train \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
-```json
-{ "status": "Models trained and saved successfully" }
-```
+If a tenant has no training rows, the endpoint returns **400** and does not fall back to global training data. Trusted operators may still run the global offline workflow with `python -m models.risk_model`.
 
 ---
 
@@ -905,7 +898,7 @@ The default is enabled with a `high` severity threshold. Tenant scope is always 
 
 The durable outbox can be processed by a separate worker. Configure SMTP at the deployment level (never in tenant-controlled webhook/host fields): `SMTP_HOST`, `SMTP_PORT` (default `587`), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `SMTP_USE_TLS` (default `true`), and optional `SMTP_TIMEOUT_SECONDS` (default `10`). Tenants set only their destination address through `PATCH /products/notification-settings` using `email_recipient`; the address is visible only to that tenant.
 
-Run the worker in a separate process with `python -m notifications.worker`. It claims due events, sends email, records each delivery attempt in a tenant-scoped history endpoint, retries failures with exponential backoff (1, 2, 4, 8 minutes, then terminal failure on attempt 5), and reclaims work left in `processing` after a five-minute lease. The worker is safe to run separately from API processes. Delivery is at-least-once: a process crash after SMTP accepts a message but before the database records success can cause a duplicate on retry. Events without a tenant recipient or without SMTP configuration are retried and eventually marked failed. Never commit SMTP credentials to the repository.
+Run the worker in a separate process with `python -m notifications.worker`. Delivery completion and retry updates are guarded by the notification's tenant ID and current lease attempt, so stale or mismatched workers cannot finalize another tenant's event. It claims due events, sends email, records each delivery attempt in a tenant-scoped history endpoint, retries failures with exponential backoff (1, 2, 4, 8 minutes, then terminal failure on attempt 5), and reclaims work left in `processing` after a five-minute lease. The worker is safe to run separately from API processes. Delivery is at-least-once: a process crash after SMTP accepts a message but before the database records success can cause a duplicate on retry. Events without a tenant recipient or without SMTP configuration are retried and eventually marked failed. Never commit SMTP credentials to the repository.
 
 
 ### Configurable API-key quotas and shared Redis rate limiting
