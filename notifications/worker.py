@@ -29,9 +29,6 @@ def send_alert_email(recipient: str, payload: Dict[str, Any]) -> None:
         raise RuntimeError("SMTP_USE_TLS must be true; plaintext SMTP is not supported")
     if SMTP_PASSWORD and not SMTP_USERNAME:
         raise RuntimeError("SMTP_USERNAME is required when SMTP_PASSWORD is set")
-    if SMTP_USERNAME and not SMTP_USE_TLS:
-        raise RuntimeError("SMTP authentication requires SMTP_USE_TLS=true")
-
     message = EmailMessage()
     message["Subject"] = (
         f"[{str(payload.get('severity', 'high')).upper()}] "
