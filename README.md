@@ -542,16 +542,18 @@ curl http://localhost:8000/ab/stats \
 
 #### `POST /models/train`
 
-Retrain both `model_A` and `model_B` on fresh synthetic data and persist them to disk. **Admin role required.**
+<badge>Temporarily disabled for tenant administrators</badge>
+
+This endpoint returns **403 Forbidden** for tenant-admin credentials. The current offline training pipeline aggregates feature rows across tenants into shared model artifacts; allowing one tenant administrator to trigger it would let that tenant initiate processing of other tenants' data.
+
+Until tenant-isolated training datasets and model artifacts are implemented, run training only through the trusted offline workflow:
 
 ```bash
-curl -X POST http://localhost:8000/models/train \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+python data/generate_features.py
+python -m models.risk_model
 ```
 
-```json
-{ "status": "Models trained and saved successfully" }
-```
+Do not expose the offline training command to tenant users or tenant-scoped automation.
 
 ---
 
