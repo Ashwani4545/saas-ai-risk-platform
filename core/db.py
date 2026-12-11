@@ -945,7 +945,7 @@ def get_api_key_usage_analytics(
     with get_conn() as conn:
         key_rows = conn.execute(
             """
-            SELECT api_key, rate_limit, created_at, revoked_at
+            SELECT api_key, rate_limit, created_at
             FROM api_keys WHERE tenant_id = ?
             ORDER BY created_at DESC LIMIT ?
             """,
@@ -993,8 +993,7 @@ def get_api_key_usage_analytics(
             "fingerprint": fingerprint,
             "rate_limit_per_minute": row["rate_limit"],
             "created_at": row["created_at"],
-            "revoked_at": row["revoked_at"],
-            "status": "revoked" if row["revoked_at"] else "active",
+            "status": "active",
             "requests": usage["requests"],
             "allowed_requests": usage["allowed_requests"],
             "blocked_requests": usage["blocked_requests"],
