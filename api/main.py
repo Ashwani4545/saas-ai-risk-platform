@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
+import re
 import time
 import numpy as np
 from loguru import logger
@@ -121,6 +122,7 @@ class ProductAlertStatusRequest(BaseModel):
 class ProductAlertNotificationSettingsRequest(BaseModel):
     enabled: bool
     min_severity: str = "high"
+    email_recipient: Optional[str] = None
 
 
 @app.get("/health")
@@ -520,14 +522,19 @@ async def update_product_alert_notification_settings(
     """Update tenant notification preferences; tenant ID is never client supplied."""
     if request.min_severity not in {"high", "critical"}:
         raise HTTPException(status_code=422, detail="min_severity must be high or critical")
+    if request.email_recipient is not None and not re.fullmatch(
+        r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", request.email_recipient
+    ):
+        raise HTTPException(status_code=422, detail="email_recipient must be a valid email address")
     return db.update_product_alert_notification_settings(
-        user["tenant_id"], request.enabled, request.min_severity
+        user["tenant_id"], request.enabled, request.min_severity,
+        request.email_recipient,
     )
 
 
 @app.get("/products/notifications")
 async def list_product_alert_notifications(
-    status: Optional[str] = Query(default=None, pattern="^(pending|sent|failed)$"),
+    status: Optional[str] = Query(default=None, pattern="^(pending|processing|sent|failed)$"),
     limit: int = Query(default=50, ge=1, le=100),
     user: Dict = Depends(check_rate_limit),
 ):
