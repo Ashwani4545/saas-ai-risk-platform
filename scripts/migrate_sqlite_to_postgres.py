@@ -67,7 +67,26 @@ def migrate_sqlite_to_postgres(source_path: str) -> int:
                 copied = 0
                 for table in tables:
                     quoted_table = chr(34) + table.replace(chr(34), chr(34) * 2) + chr(34)
-                    rows = source.execute(f"SELECT * FROM {quoted_table}").fetchall()
+                    source_columns = [
+                        row["name"] for row in source.execute(
+                            f"PRAGMA table_info({quoted_table})"
+                        ).fetchall()
+                    ]
+                    if table == "product_scan_alerts" and "last_seen_at" in source_columns:
+                        selected_columns = [
+                            f"COALESCE(last_seen_at, updated_at) AS last_seen_at"
+                            if column == "last_seen_at" else chr(34) + column.replace(chr(34), chr(34) * 2) + chr(34)
+                            for column in source_columns
+                        ]
+                        rows = source.execute(
+                            f"SELECT {', '.join(selected_columns)} FROM {quoted_table}"
+                        ).fetchall()
+                    elif table == "product_scan_alerts" and "updated_at" in source_columns:
+                        rows = source.execute(
+                            f"SELECT *, updated_at AS last_seen_at FROM {quoted_table}"
+                        ).fetchall()
+                    else:
+                        rows = source.execute(f"SELECT * FROM {quoted_table}").fetchall()
                     if not rows:
                         continue
                     columns = list(rows[0].keys())
