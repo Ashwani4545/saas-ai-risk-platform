@@ -10,16 +10,32 @@ services:
     environment:
       - MLFLOW_TRACKING_URI=sqlite:///mlflow.db
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - RATE_LIMIT_BACKEND=redis
+      - REDIS_URL=redis://redis:6379/0
     volumes:
       - ./data:/app/data
       - ./models:/app/models
     depends_on:
-      - kafka
+      kafka:
+        condition: service_started
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
       timeout: 10s
       retries: 3
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   frontend:
     build: ./frontend
@@ -87,6 +103,9 @@ services:
     command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow.db
     volumes:
       - ./mlruns:/mlruns
+
+volumes:
+  redis_data:
 
 networks:
   default:
