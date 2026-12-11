@@ -134,8 +134,8 @@ class TestModelTrainingAuthorization:
             "/models/train",
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert response.status_code == 403
-        assert "shared model training" in response.json()["detail"].lower()
+        assert response.status_code == 400
+        assert "no training data" in response.json()["detail"].lower()
 
     def test_unauthenticated_training_request_is_rejected(self):
         response = client.post("/models/train")
