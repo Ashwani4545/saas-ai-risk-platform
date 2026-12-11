@@ -766,6 +766,8 @@ Authentication can be switched between API Key, JWT Token (with in-dashboard log
 
 Product QR codes contain a standard browser-openable URL in the form `/verify/{tenant_id}/{serial}?sig={signature}`. The signature is an HMAC-SHA256 over the tenant ID and serial. The public, read-only verification page rejects missing or modified signatures before checking the product registry. This proves the URL was issued by this platform and has not been altered; it does not prove that the physical item or QR label has not been cloned. Use the authenticated `POST /scan` endpoint for scan-risk analysis.
 
+The authenticated `POST /scan` endpoint also applies a deterministic location-anomaly rule: if consecutive scans imply travel faster than 900 km/h, the response flags `location_anomaly_detected`, sets `risk_override_applied`, and raises the risk assessment to at least 0.95. This is a review signal, not definitive proof of counterfeiting; unusual legitimate logistics can also require investigation.
+
 Set `PUBLIC_VERIFICATION_BASE_URL` to the externally reachable HTTPS origin before generating production QR codes (for example, `https://verify.example.com`). Production startup rejects a non-HTTPS value. The development default is `http://localhost:8000`.
 
 Set a dedicated `PRODUCT_QR_SIGNING_KEY` in production. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Production requires at least 32 characters. Do not reuse `JWT_SECRET_KEY`. Keep this key stable: changing it invalidates already printed QR codes unless a key-rotation strategy is implemented. The development fallback is not suitable for deployment.
