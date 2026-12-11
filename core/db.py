@@ -25,6 +25,11 @@ def _is_postgres() -> bool:
     return DATABASE_URL.startswith(("postgresql://", "postgres://"))
 
 
+def _prepare_postgres_schema(schema_sql: str) -> str:
+    """Convert SQLite identity columns to PostgreSQL identity sequences."""
+    return schema_sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+
+
 def _prepare_postgres_sql(query: str) -> str:
     query = query.replace("?", "%s")
     query = query.replace("BEGIN IMMEDIATE", "BEGIN")
@@ -239,7 +244,7 @@ def init_db():
                 ON scan_events(tenant_id, serial, scanned_at);
             """
         if _is_postgres():
-            schema_sql = schema_sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+            schema_sql = _prepare_postgres_schema(schema_sql)
         conn.executescript(schema_sql)
 
         def _columns(table_name):
