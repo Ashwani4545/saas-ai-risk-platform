@@ -663,18 +663,3 @@ async def train_models(user: Dict = Depends(require_role("admin"))):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    The current offline training pipeline aggregates feature rows from every
-    tenant into one global artifact. A tenant-scoped admin credential must
-    never trigger that aggregation. Training remains available through the
-    trusted offline CLI until tenant-isolated datasets and model artifacts
-    are implemented.
-    """
-    raise HTTPException(
-        status_code=403,
-        detail=(
-            "Tenant administrators cannot initiate shared model training. "
-            "Use the trusted offline training workflow; tenant-isolated "
-            "training is not yet available."
-        ),
-    )
-
