@@ -104,11 +104,14 @@ def train_and_save_models(training_frame: Optional["pd.DataFrame"] = None, tenan
             raise ValueError("Tenant-scoped training requires a tenant_id column")
         training_frame = training_frame[training_frame["tenant_id"] == tenant_id].copy()
 
-    if training_frame is None or len(training_frame) == 0:
-        raise ValueError("No training data available - run data/generate_features.py first")
+    if training_frame is None or len(training_frame) < 10:
+        raise ValueError("At least 10 tenant training rows are required")
 
     X = training_frame[FEATURE_COLUMNS].values
     y = training_frame["risk_label"].values
+    class_counts = pd.Series(y).value_counts()
+    if len(class_counts) < 2 or int(class_counts.min()) < 2:
+        raise ValueError("Tenant training data must contain at least two examples of each risk class")
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
 
@@ -130,6 +133,11 @@ def train_and_save_models(training_frame: Optional["pd.DataFrame"] = None, tenan
 
     with open(os.path.join(output_dir, "metrics.json"), "w") as f:
         json.dump(all_metrics, f, indent=2)
+
+    # Drop cached estimators so a retrained tenant model is served immediately.
+    if tenant_id is not None:
+        _models.pop((tenant_id, "model_A"), None)
+        _models.pop((tenant_id, "model_B"), None)
 
     return all_metrics
 
