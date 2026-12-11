@@ -465,7 +465,10 @@ class TestProductAlertEmailDelivery:
         assert count >= 1
         assert any(item[0] == "ops@example.com" and item[1]["alert_id"] == alert["id"] for item in delivered)
         rows = db.get_product_alert_notification_outbox("tenant_1", status="sent")
-        assert any(item["alert_id"] == alert["id"] for item in rows)
+        delivered_row = next(item for item in rows if item["alert_id"] == alert["id"])
+        attempts = db.get_product_alert_notification_attempts("tenant_1", delivered_row["id"])
+        assert len(attempts) == 1
+        assert attempts[0]["status"] == "sent"
 
     def test_notification_worker_retries_and_then_marks_terminal_failure(self):
         from notifications.worker import process_notification_batch
@@ -507,6 +510,9 @@ class TestProductAlertEmailDelivery:
         final = next(row for row in db.get_product_alert_notification_outbox("tenant_1") if row["id"] == item["id"])
         assert final["status"] == "failed"
         assert final["attempts"] == 5
+        attempts = db.get_product_alert_notification_attempts("tenant_1", item["id"])
+        assert len(attempts) == 5
+        assert attempts[-1]["status"] == "failed"
 
     def test_settings_api_accepts_email_recipient_and_keeps_tenant_scope(self):
         response = client.patch(
@@ -526,3 +532,23 @@ class TestProductAlertEmailDelivery:
             headers=AUTH_1,
         )
         assert response.status_code == 422
+
+    def test_attempt_history_endpoint_is_tenant_scoped(self):
+        alert = db.create_product_scan_alert(
+            tenant_id="tenant_1", serial="PRD-EMAIL-003",
+            alert_type="unregistered_serial", severity="critical",
+            risk_score=1.0, message="Unknown serial", details={},
+            dedup_window_minutes=0,
+        )
+        notification = next(
+            item for item in db.get_product_alert_notification_outbox("tenant_1")
+            if item["alert_id"] == alert["id"]
+        )
+        own = client.get(
+            f"/products/notifications/{notification['id']}/attempts", headers=AUTH_1
+        )
+        other = client.get(
+            f"/products/notifications/{notification['id']}/attempts", headers=AUTH_2
+        )
+        assert own.status_code == 200
+        assert other.status_code == 404
