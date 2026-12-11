@@ -212,6 +212,11 @@ async def check_rate_limit(request: Request, user: Dict = Depends(get_current_us
             ) from exc
         raise
 
+    if user["auth_method"] == "api_key":
+        db.record_api_key_usage(
+            user["tenant_id"], user["api_key_fingerprint"], allowed
+        )
+
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

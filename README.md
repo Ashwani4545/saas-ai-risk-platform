@@ -919,3 +919,17 @@ Each API key's persisted `rate_limit` is now enforced as its own requests-per-mi
 - If Redis is selected but unavailable, requests fail with HTTP 503 rather than silently using per-process counters. HTTP 429 responses include `Retry-After: 60`.
 
 Set an API key's quota when creating it via the existing `rate_limit` argument; rotation preserves that quota. The default for newly generated keys is 1,000 requests/minute.
+
+
+### API-key usage analytics
+
+Administrators can inspect per-key traffic without exposing API-key secrets:
+
+```bash
+curl "http://localhost:8000/auth/api-keys/usage?window_hours=24" \\
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+The response is scoped to the authenticated administrator's tenant and reports a non-secret key fingerprint, active/revoked status, configured requests-per-minute quota, total/allowed/blocked requests in the selected window, current-minute usage and remaining quota, plus hourly buckets. Usage is aggregated into minute-level SQLite records; raw API keys and request payloads are never stored. Only requests that pass through the API-key rate-limit dependency are counted. JWT-authenticated traffic is not included. The default window is 24 hours (maximum 720 hours); up to 100 keys are returned.
+
+Operational note: SQLite serializes writes. This provides durable analytics for a single shared database deployment, but high-throughput multi-instance deployments should move this usage aggregation store to a shared transactional database.
