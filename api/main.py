@@ -586,7 +586,7 @@ async def list_product_alerts(
 async def update_product_alert_status(
     alert_id: int,
     request: ProductAlertStatusRequest,
-    user: Dict = Depends(require_api_permission("admin")),
+    user: Dict = Depends(require_api_permission("predict")),
 ):
     """Acknowledge or resolve an alert without crossing tenant boundaries."""
     if request.status not in {"acknowledged", "resolved"}:
@@ -610,7 +610,7 @@ async def get_product_alert_notification_settings(user: Dict = Depends(require_a
 @app.patch("/products/notification-settings")
 async def update_product_alert_notification_settings(
     request: ProductAlertNotificationSettingsRequest,
-    user: Dict = Depends(require_api_permission("admin")),
+    user: Dict = Depends(require_api_permission("predict")),
 ):
     """Update tenant notification preferences; tenant ID is never client supplied."""
     if request.min_severity not in {"high", "critical"}:
