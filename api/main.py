@@ -14,7 +14,7 @@ from loguru import logger
 
 from multi_tenant.tenant_middleware import get_tenant_id  # kept for the /demo route only
 from ab_testing.ab_engine import choose_model, log_ab_result
-from models.risk_model import get_model
+from models.risk_model import get_model, train_and_save_models
 from feature_store.feature_service import get_feature_store, FEATURE_COLUMNS
 from vector_store.faiss_store import get_vector_store
 from messaging.kafka_service import get_kafka_producer
@@ -272,7 +272,7 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_api_permiss
     record_ab_assignment(model_version)
 
     feature_vector = _feature_vector_from_request(body, tenant_id)
-    model = get_model(model_version)
+    model = get_model(model_version, tenant_id=tenant_id)
 
     try:
         result = model.predict(feature_vector)
@@ -655,7 +655,13 @@ async def list_product_alert_notification_attempts(
 
 @app.post("/models/train")
 async def train_models(user: Dict = Depends(require_role("admin"))):
-    """Prevent tenant admins from training the shared cross-tenant model.
+    """Train only on the authenticated administrator tenant data."""
+    tenant_id = user["tenant_id"]
+    try:
+        metrics_out = train_and_save_models(tenant_id=tenant_id)
+        return {"status": "Tenant-isolated models trained successfully", "tenant_id": tenant_id, "metrics": metrics_out}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     The current offline training pipeline aggregates feature rows from every
     tenant into one global artifact. A tenant-scoped admin credential must
