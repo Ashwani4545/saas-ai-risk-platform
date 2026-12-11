@@ -66,9 +66,8 @@ def migrate_sqlite_to_postgres(source_path: str) -> int:
 
                 copied = 0
                 for table in tables:
-                    rows = source.execute(
-                        sql.SQL("SELECT * FROM {}").format(sql.Identifier(table)).as_string(source)
-                    ).fetchall()
+                    quoted_table = chr(34) + table.replace(chr(34), chr(34) * 2) + chr(34)
+                    rows = source.execute(f"SELECT * FROM {quoted_table}").fetchall()
                     if not rows:
                         continue
                     columns = list(rows[0].keys())
