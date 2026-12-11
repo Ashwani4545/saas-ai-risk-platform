@@ -1,9 +1,8 @@
-"""SQLite-backed persistence for users, API keys, tenants and prediction audit log.
+"""Persistent storage for users, API keys, tenants, predictions and product alerts.
 
-SQLite (not Postgres) is used deliberately: it needs zero external infra to run,
-which matters for a portfolio project people will actually try to run locally,
-while still being a real persistence layer instead of process-memory dicts that
-reset on every restart.
+SQLite is the zero-configuration local default. Set DATABASE_URL to use
+PostgreSQL for shared transactional storage across multiple API/worker instances.
+The domain layer keeps tenant predicates explicit on both backends.
 """
 import hashlib
 import json

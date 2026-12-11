@@ -877,7 +877,7 @@ The following items should be addressed before deploying this platform to a prod
 
 ### Persistent Product Fraud Alerts
 
-Suspicious product scans now create durable alert records in SQLite. Unregistered or cross-tenant serials create **critical** alerts; registered scans create alerts when the risk class is high or the risk score is at least 0.80. Impossible-travel alerts are marked critical. Alert records include the tenant, serial, signal type, risk score, evidence details, status, and timestamps.
+Suspicious product scans now create durable alert records in the configured database (SQLite locally or PostgreSQL when `DATABASE_URL` is set). Unregistered or cross-tenant serials create **critical** alerts; registered scans create alerts when the risk class is high or the risk score is at least 0.80. Impossible-travel alerts are marked critical. Alert records include the tenant, serial, signal type, risk score, evidence details, status, and timestamps.
 
 - `GET /products/alerts?status=open&limit=50` lists alerts for the authenticated tenant. Supported statuses: `open`, `acknowledged`, `resolved`.
 - `PATCH /products/alerts/{alert_id}` accepts `{"status":"acknowledged"}` or `{"status":"resolved"}`.
@@ -906,7 +906,7 @@ Configure `PRODUCT_ALERT_DEDUP_WINDOW_MINUTES` from 0 to 1440 (default: 30). Set
 
 ### Tenant alert notification outbox
 
-The platform stores notification events in a durable SQLite outbox when a fraud alert is created. Each tenant can configure notifications using:
+The platform stores notification events in a durable database outbox when a fraud alert is created. Each tenant can configure notifications using:
 
 - `GET /products/notification-settings` — read the authenticated tenant's settings.
 - `PATCH /products/notification-settings` — update `enabled` and `min_severity` (`high` or `critical`).
@@ -945,9 +945,9 @@ curl "http://localhost:8000/auth/api-keys/usage?window_hours=24" \\
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
-The response is scoped to the authenticated administrator's tenant and reports a non-secret key fingerprint, active/revoked status, configured requests-per-minute quota, total/allowed/blocked requests in the selected window, current-minute usage and remaining quota, plus hourly buckets. Usage is aggregated into minute-level SQLite records; raw API keys and request payloads are never stored. Only requests that pass through the API-key rate-limit dependency are counted. JWT-authenticated traffic is not included. The default window is 24 hours (maximum 720 hours); up to 100 keys are returned.
+The response is scoped to the authenticated administrator's tenant and reports a non-secret key fingerprint, active/revoked status, configured requests-per-minute quota, total/allowed/blocked requests in the selected window, current-minute usage and remaining quota, plus hourly buckets. Usage is aggregated into minute-level database records; raw API keys and request payloads are never stored. Only requests that pass through the API-key rate-limit dependency are counted. JWT-authenticated traffic is not included. The default window is 24 hours (maximum 720 hours); up to 100 keys are returned.
 
-Operational note: SQLite serializes writes. This provides durable analytics for a single shared database deployment, but high-throughput multi-instance deployments should move this usage aggregation store to a shared transactional database.
+Operational note: SQLite remains suitable for local single-instance development. PostgreSQL mode stores usage buckets and the rest of the transactional state in a shared database for multi-instance deployments.
 
 
 ### API key management and quota controls (admin only)
