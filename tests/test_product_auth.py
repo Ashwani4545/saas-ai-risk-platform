@@ -459,7 +459,8 @@ class TestProductAlertEmailDelivery:
         )
         delivered = []
         count = process_notification_batch(
-            sender=lambda recipient, payload: delivered.append((recipient, payload))
+            sender=lambda recipient, payload: delivered.append((recipient, payload)),
+            batch_size=100,
         )
         assert count >= 1
         assert any(item[0] == "ops@example.com" and item[1]["alert_id"] == alert["id"] for item in delivered)
@@ -478,7 +479,10 @@ class TestProductAlertEmailDelivery:
             risk_score=1.0, message="Unknown serial", details={},
             dedup_window_minutes=0,
         )
-        process_notification_batch(sender=lambda recipient, payload: (_ for _ in ()).throw(RuntimeError("SMTP unavailable")))
+        process_notification_batch(
+            sender=lambda recipient, payload: (_ for _ in ()).throw(RuntimeError("SMTP unavailable")),
+            batch_size=100,
+        )
         rows = db.get_product_alert_notification_outbox("tenant_1")
         item = next(row for row in rows if row["alert_id"] == alert["id"])
         assert item["status"] == "pending"
@@ -492,7 +496,8 @@ class TestProductAlertEmailDelivery:
             )
         for _ in range(4):
             process_notification_batch(
-                sender=lambda recipient, payload: (_ for _ in ()).throw(RuntimeError("SMTP unavailable"))
+                sender=lambda recipient, payload: (_ for _ in ()).throw(RuntimeError("SMTP unavailable")),
+                batch_size=100,
             )
             with db.get_conn() as conn:
                 conn.execute(
