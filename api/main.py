@@ -118,6 +118,11 @@ class ProductAlertStatusRequest(BaseModel):
     status: str
 
 
+class ProductAlertNotificationSettingsRequest(BaseModel):
+    enabled: bool
+    min_severity: str = "high"
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "version": "1.0.0"}
@@ -499,6 +504,39 @@ async def update_product_alert_status(
     if alert is None:
         raise HTTPException(status_code=404, detail="Alert not found for this tenant")
     return {"alert": alert}
+
+
+@app.get("/products/notification-settings")
+async def get_product_alert_notification_settings(user: Dict = Depends(check_rate_limit)):
+    """Return notification preferences for the authenticated tenant."""
+    return db.get_product_alert_notification_settings(user["tenant_id"])
+
+
+@app.patch("/products/notification-settings")
+async def update_product_alert_notification_settings(
+    request: ProductAlertNotificationSettingsRequest,
+    user: Dict = Depends(check_rate_limit),
+):
+    """Update tenant notification preferences; tenant ID is never client supplied."""
+    if request.min_severity not in {"high", "critical"}:
+        raise HTTPException(status_code=422, detail="min_severity must be high or critical")
+    return db.update_product_alert_notification_settings(
+        user["tenant_id"], request.enabled, request.min_severity
+    )
+
+
+@app.get("/products/notifications")
+async def list_product_alert_notifications(
+    status: Optional[str] = Query(default=None, pattern="^(pending|sent|failed)$"),
+    limit: int = Query(default=50, ge=1, le=100),
+    user: Dict = Depends(check_rate_limit),
+):
+    """Inspect queued notification events for the authenticated tenant."""
+    return {
+        "notifications": db.get_product_alert_notification_outbox(
+            user["tenant_id"], status=status, limit=limit
+        )
+    }
 
 
 @app.post("/models/train")

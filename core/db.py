@@ -109,6 +109,29 @@ def init_db():
                 last_seen_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS product_alert_notification_settings (
+                tenant_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                min_severity TEXT NOT NULL DEFAULT 'high',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS product_alert_notification_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                alert_id INTEGER NOT NULL,
+                severity TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(tenant_id, alert_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_alert_notification_outbox_tenant_status
+                ON product_alert_notification_outbox(tenant_id, status, created_at);
+
             CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_status_created
                 ON product_scan_alerts(tenant_id, status, created_at);
             CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_serial
@@ -422,7 +445,107 @@ def create_product_scan_alert(
             result = dict(row)
             result["deduplicated"] = False
     result["details"] = json.loads(result.pop("details_json"))
+    _upsert_alert_notification(tenant_id, result)
     return result
+
+
+def _upsert_alert_notification(tenant_id: str, alert: Dict[str, Any]) -> None:
+    """Persist one tenant-scoped pending notification per alert; no network I/O."""
+    with get_conn() as conn:
+        settings = conn.execute(
+            "SELECT enabled, min_severity FROM product_alert_notification_settings WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+        enabled = bool(settings["enabled"]) if settings else True
+        minimum = settings["min_severity"] if settings else "high"
+        severity_rank = {"high": 1, "critical": 2}
+        if not enabled or severity_rank.get(alert["severity"], 0) < severity_rank[minimum]:
+            return
+        payload = {
+            "event": "product.fraud_alert", "alert_id": alert["id"],
+            "serial": alert["serial"], "alert_type": alert["alert_type"],
+            "severity": alert["severity"], "risk_score": alert["risk_score"],
+            "message": alert["message"],
+            "occurrence_count": alert.get("occurrence_count", 1),
+            "last_seen_at": alert.get("last_seen_at", alert["updated_at"]),
+            "details": alert.get("details", {}),
+        }
+        now = _now()
+        conn.execute(
+            """
+            INSERT INTO product_alert_notification_outbox
+                (tenant_id, alert_id, severity, payload_json, status, attempts, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
+            ON CONFLICT(tenant_id, alert_id) DO UPDATE SET
+                severity = excluded.severity,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            WHERE product_alert_notification_outbox.status = 'pending'
+            """,
+            (tenant_id, alert["id"], alert["severity"], json.dumps(payload, sort_keys=True), now, now),
+        )
+
+
+def get_product_alert_notification_settings(tenant_id: str) -> Dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT enabled, min_severity, updated_at FROM product_alert_notification_settings WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+    if row is None:
+        return {"tenant_id": tenant_id, "enabled": True, "min_severity": "high", "updated_at": None}
+    return {"tenant_id": tenant_id, "enabled": bool(row["enabled"]), "min_severity": row["min_severity"], "updated_at": row["updated_at"]}
+
+
+def update_product_alert_notification_settings(
+    tenant_id: str, enabled: bool, min_severity: str
+) -> Dict[str, Any]:
+    if min_severity not in {"high", "critical"}:
+        raise ValueError("min_severity must be high or critical")
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO product_alert_notification_settings (tenant_id, enabled, min_severity, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(tenant_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                min_severity = excluded.min_severity,
+                updated_at = excluded.updated_at
+            """,
+            (tenant_id, int(enabled), min_severity, now),
+        )
+    return get_product_alert_notification_settings(tenant_id)
+
+
+def get_product_alert_notification_outbox(
+    tenant_id: str, status: Optional[str] = None, limit: int = 50
+) -> List[Dict[str, Any]]:
+    if status is not None and status not in {"pending", "sent", "failed"}:
+        raise ValueError("invalid notification status")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    with get_conn() as conn:
+        if status:
+            rows = conn.execute(
+                """SELECT * FROM product_alert_notification_outbox
+                   WHERE tenant_id = ? AND status = ?
+                   ORDER BY created_at DESC, id DESC LIMIT ?""",
+                (tenant_id, status, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT * FROM product_alert_notification_outbox
+                   WHERE tenant_id = ?
+                   ORDER BY created_at DESC, id DESC LIMIT ?""",
+                (tenant_id, limit),
+            ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["payload"] = json.loads(item.pop("payload_json"))
+        items.append(item)
+    return items
 
 
 def get_product_scan_alerts(
