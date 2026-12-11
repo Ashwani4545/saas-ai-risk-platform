@@ -92,3 +92,12 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", "")
 SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
 SMTP_TIMEOUT_SECONDS = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+
+# Rate limiting: memory is convenient for local single-process development;
+# Redis is required for consistent quotas across multiple API instances.
+RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower()
+if RATE_LIMIT_BACKEND not in {"memory", "redis"}:
+    raise RuntimeError("RATE_LIMIT_BACKEND must be 'memory' or 'redis'")
+REDIS_URL = os.getenv("REDIS_URL", "")
+if RATE_LIMIT_BACKEND == "redis" and not REDIS_URL:
+    raise RuntimeError("REDIS_URL is required when RATE_LIMIT_BACKEND=redis")
