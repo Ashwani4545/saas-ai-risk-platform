@@ -26,7 +26,7 @@ from monitoring.metrics import (
 )
 from mlflow_tracking.tracker import get_mlflow_tracker
 from rag.explain import explain_prediction, answer_policy_question, explain_fraud_risk
-from product_auth.qr_service import generate_serial, generate_qr_svg
+from product_auth.qr_service import generate_serial, generate_qr_svg, verify_product_signature
 from product_auth.scan_service import compute_scan_features
 from product_auth.fraud_model import get_fraud_model, FEATURE_COLUMNS as FRAUD_FEATURE_COLUMNS
 from core import db
@@ -319,8 +319,16 @@ async def register_product(request: RegisterProductRequest, user: Dict = Depends
 
 
 @app.get("/verify/{tenant_id}/{serial}", response_class=HTMLResponse)
-async def verify_product_publicly(tenant_id: str, serial: str):
-    """Public read-only verification page opened by a phone camera QR scan."""
+async def verify_product_publicly(tenant_id: str, serial: str, sig: Optional[str] = None):
+    """Public verification page; both registration and issuer signature are required."""
+    if not verify_product_signature(serial, tenant_id, sig or ""):
+        return HTMLResponse(
+            "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            "<title>Invalid product code</title></head><body><main><h1>Invalid product code</h1>"
+            "<p>The product code signature is missing or invalid. Do not rely on this label.</p></main></body></html>",
+            status_code=404,
+        )
+
     product = db.get_product(serial)
     if not product or product["tenant_id"] != tenant_id:
         return HTMLResponse(
