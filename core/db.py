@@ -602,6 +602,7 @@ def claim_pending_product_alert_notifications(
     stale_before = (now_dt - timedelta(minutes=lease_minutes)).isoformat()
     claimed = []
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             """
             SELECT * FROM product_alert_notification_outbox
