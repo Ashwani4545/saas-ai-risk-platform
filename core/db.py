@@ -137,6 +137,21 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_alert_notification_outbox_tenant_status
                 ON product_alert_notification_outbox(tenant_id, status, created_at);
 
+            CREATE TABLE IF NOT EXISTS product_alert_notification_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                notification_id INTEGER NOT NULL,
+                tenant_id TEXT NOT NULL,
+                attempt_number INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'processing',
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                error TEXT,
+                UNIQUE(notification_id, attempt_number)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_alert_notification_attempts_tenant_notification
+                ON product_alert_notification_attempts(tenant_id, notification_id, attempt_number);
+
             CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_status_created
                 ON product_scan_alerts(tenant_id, status, created_at);
             CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_serial
@@ -614,6 +629,17 @@ def claim_pending_product_alert_notifications(
             (now, stale_before, limit),
         ).fetchall()
         for row in rows:
+            if row["status"] == "processing":
+                conn.execute(
+                    """
+                    UPDATE product_alert_notification_attempts
+                    SET status = 'lease_expired', completed_at = ?,
+                        error = 'Worker lease expired before completion'
+                    WHERE notification_id = ? AND attempt_number = ?
+                      AND status = 'processing'
+                    """,
+                    (now, row["id"], row["attempts"]),
+                )
             cursor = conn.execute(
                 """
                 UPDATE product_alert_notification_outbox
@@ -629,8 +655,18 @@ def claim_pending_product_alert_notifications(
             )
             if cursor.rowcount != 1:
                 continue
+            attempt_number = row["attempts"] + 1
+            attempt_cursor = conn.execute(
+                """
+                INSERT INTO product_alert_notification_attempts
+                    (notification_id, tenant_id, attempt_number, status, started_at)
+                VALUES (?, ?, ?, 'processing', ?)
+                """,
+                (row["id"], row["tenant_id"], attempt_number, now),
+            )
             item = dict(row)
-            item["attempts"] += 1
+            item["attempts"] = attempt_number
+            item["attempt_id"] = attempt_cursor.lastrowid
             item["payload"] = json.loads(item.pop("payload_json"))
             settings = conn.execute(
                 "SELECT email_recipient FROM product_alert_notification_settings "
@@ -642,7 +678,7 @@ def claim_pending_product_alert_notifications(
     return claimed
 
 
-def mark_product_alert_notification_sent(notification_id: int) -> None:
+def mark_product_alert_notification_sent(notification_id: int, attempts: int) -> None:
     now = _now()
     with get_conn() as conn:
         conn.execute(
@@ -654,6 +690,14 @@ def mark_product_alert_notification_sent(notification_id: int) -> None:
             WHERE id = ? AND status = 'processing'
             """,
             (now, now, notification_id),
+        )
+        conn.execute(
+            """
+            UPDATE product_alert_notification_attempts
+            SET status = 'sent', completed_at = ?, error = NULL
+            WHERE notification_id = ? AND attempt_number = ? AND status = 'processing'
+            """,
+            (now, notification_id, attempts),
         )
 
 
@@ -683,6 +727,34 @@ def mark_product_alert_notification_failed(
                 str(error)[:500], now, notification_id,
             ),
         )
+        conn.execute(
+            """
+            UPDATE product_alert_notification_attempts
+            SET status = ?, completed_at = ?, error = ?
+            WHERE notification_id = ? AND attempt_number = ? AND status = 'processing'
+            """,
+            (
+                "failed" if terminal else "retry_scheduled", now,
+                str(error)[:500], notification_id, attempts,
+            ),
+        )
+
+
+def get_product_alert_notification_attempts(
+    tenant_id: str, notification_id: int
+) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, notification_id, attempt_number, status,
+                   started_at, completed_at, error
+            FROM product_alert_notification_attempts
+            WHERE tenant_id = ? AND notification_id = ?
+            ORDER BY attempt_number
+            """,
+            (tenant_id, notification_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def get_product_scan_alerts(
