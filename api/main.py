@@ -27,7 +27,7 @@ from monitoring.metrics import (
 from mlflow_tracking.tracker import get_mlflow_tracker
 from rag.explain import explain_prediction, answer_policy_question, explain_fraud_risk
 from product_auth.qr_service import generate_serial, generate_qr_svg, verify_product_signature
-from product_auth.scan_service import compute_scan_features
+from product_auth.scan_service import compute_scan_features, apply_location_anomaly_rule
 from product_auth.fraud_model import get_fraud_model, FEATURE_COLUMNS as FRAUD_FEATURE_COLUMNS
 from core import db
 from auth.security import (
@@ -376,8 +376,13 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(check_rate_lim
 
     model = get_fraud_model()
     prediction = model.predict(feature_vector)
+    risk_assessment = apply_location_anomaly_rule(
+        prediction["risk_score"], prediction["risk_class"], features
+    )
 
-    explanation = await explain_fraud_risk(prediction["risk_class"], prediction["risk_score"], features)
+    explanation = await explain_fraud_risk(
+        risk_assessment["risk_class"], risk_assessment["risk_score"], features
+    )
 
     get_kafka_producer().send_prediction_event(
         tenant_id=tenant_id,
@@ -391,8 +396,10 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(check_rate_lim
         "serial": request.serial,
         "verified": True,
         "product_name": product["product_name"],
-        "risk_score": round(prediction["risk_score"], 4),
-        "risk_class": prediction["risk_class"],
+        "risk_score": round(risk_assessment["risk_score"], 4),
+        "risk_class": risk_assessment["risk_class"],
+        "location_anomaly_detected": risk_assessment["location_anomaly_detected"],
+        "risk_override_applied": risk_assessment["risk_override_applied"],
         "features": features,
         **explanation,
     }
