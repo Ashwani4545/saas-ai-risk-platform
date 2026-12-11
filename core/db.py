@@ -400,17 +400,26 @@ def list_api_keys(tenant_id: str) -> List[Dict[str, Any]]:
             "FROM api_keys WHERE tenant_id = ? ORDER BY created_at DESC",
             (tenant_id,),
         ).fetchall()
-    return [
-        {
-            "fingerprint": _api_key_fingerprint(row["api_key"]),
-            "permissions": row["permissions"].split(",") if row["permissions"] else [],
-            "rate_limit_per_minute": row["rate_limit"],
-            "created_at": row["created_at"],
-            "revoked_at": row["revoked_at"],
-            "status": "revoked" if row["revoked_at"] else "active",
-        }
-        for row in rows
-    ]
+        result = []
+        for row in rows:
+            stored_key = row["api_key"]
+            if not stored_key.startswith("sha256$"):
+                # Migrate legacy plaintext rows before deriving a public fingerprint.
+                digest = _hash_api_key(stored_key)
+                conn.execute(
+                    "UPDATE api_keys SET api_key = ? WHERE api_key = ?",
+                    (digest, stored_key),
+                )
+                stored_key = digest
+            result.append({
+                "fingerprint": _api_key_fingerprint(stored_key),
+                "permissions": row["permissions"].split(",") if row["permissions"] else [],
+                "rate_limit_per_minute": row["rate_limit"],
+                "created_at": row["created_at"],
+                "revoked_at": row["revoked_at"],
+                "status": "revoked" if row["revoked_at"] else "active",
+            })
+    return result
 
 
 def update_api_key_rate_limit(tenant_id: str, fingerprint: str, rate_limit: int) -> bool:
