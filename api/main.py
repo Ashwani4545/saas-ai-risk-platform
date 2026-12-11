@@ -150,6 +150,9 @@ async def login(request: LoginRequest):
     user = authenticate_user(request.username, request.password)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    db.record_security_audit_event(
+        user["tenant_id"], request.username, "auth.login.success"
+    )
     token = create_access_token(username=request.username, tenant_id=user["tenant_id"], roles=user["roles"])
     return LoginResponse(access_token=token)
 
@@ -158,6 +161,11 @@ async def login(request: LoginRequest):
 async def create_api_key(user: Dict = Depends(require_role("admin"))):
     """Generate a new API key for the caller's own tenant (admin only)."""
     api_key = generate_api_key(user["tenant_id"])
+    fingerprint = db._api_key_fingerprint(db._hash_api_key(api_key))
+    db.record_security_audit_event(
+        user["tenant_id"], user["username"], "api_key.created", fingerprint,
+        {"permissions": ["read", "predict"], "rate_limit_per_minute": 1000},
+    )
     return {"api_key": api_key, "tenant_id": user["tenant_id"]}
 
 
@@ -175,6 +183,11 @@ async def create_managed_api_key(
     api_key = generate_api_key(
         user["tenant_id"], request.permissions,
         rate_limit=request.rate_limit_per_minute,
+    )
+    fingerprint = db._api_key_fingerprint(db._hash_api_key(api_key))
+    db.record_security_audit_event(
+        user["tenant_id"], user["username"], "api_key.created", fingerprint,
+        {"permissions": request.permissions, "rate_limit_per_minute": request.rate_limit_per_minute},
     )
     return {
         "api_key": api_key,
@@ -202,6 +215,10 @@ async def update_tenant_api_key_quota(
         user["tenant_id"], fingerprint, request.rate_limit_per_minute
     ):
         raise HTTPException(status_code=404, detail="Active API key not found")
+    db.record_security_audit_event(
+        user["tenant_id"], user["username"], "api_key.quota_updated", fingerprint,
+        {"rate_limit_per_minute": request.rate_limit_per_minute},
+    )
     return {
         "status": "updated",
         "fingerprint": fingerprint,
@@ -214,6 +231,9 @@ async def revoke_tenant_api_key(fingerprint: str, user: Dict = Depends(require_r
     """Revoke an active key belonging to the authenticated tenant."""
     if not db.revoke_api_key(user["tenant_id"], fingerprint):
         raise HTTPException(status_code=404, detail="Active API key not found")
+    db.record_security_audit_event(
+        user["tenant_id"], user["username"], "api_key.revoked", fingerprint
+    )
     return {"status": "revoked", "fingerprint": fingerprint}
 
 
@@ -223,11 +243,29 @@ async def rotate_tenant_api_key(fingerprint: str, user: Dict = Depends(require_r
     replacement = db.rotate_api_key(user["tenant_id"], fingerprint)
     if replacement is None:
         raise HTTPException(status_code=404, detail="Active API key not found")
+    replacement_fingerprint = db._api_key_fingerprint(db._hash_api_key(replacement))
+    db.record_security_audit_event(
+        user["tenant_id"], user["username"], "api_key.rotated", fingerprint,
+        {"replacement_fingerprint": replacement_fingerprint},
+    )
     return {
         "status": "rotated",
         "tenant_id": user["tenant_id"],
         "api_key": replacement,
         "warning": "Store this key securely; it will not be shown again.",
+    }
+
+
+@app.get("/auth/audit-events")
+async def get_tenant_security_audit_events(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: Dict = Depends(require_role("admin")),
+):
+    """Return security events for the authenticated tenant only."""
+    return {
+        "tenant_id": user["tenant_id"],
+        "events": db.get_security_audit_events(user["tenant_id"], limit, offset),
     }
 
 
