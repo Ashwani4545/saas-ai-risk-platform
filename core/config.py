@@ -48,6 +48,23 @@ PUBLIC_VERIFICATION_BASE_URL = os.getenv("PUBLIC_VERIFICATION_BASE_URL", "http:/
 if ENV == "production" and not PUBLIC_VERIFICATION_BASE_URL.startswith("https://"):
     raise RuntimeError("PUBLIC_VERIFICATION_BASE_URL must use HTTPS in production.")
 
+# Separate HMAC key for product QR signatures. Never reuse the JWT signing key.
+_PRODUCT_QR_SIGNING_KEY = os.getenv("PRODUCT_QR_SIGNING_KEY")
+if not _PRODUCT_QR_SIGNING_KEY:
+    if ENV == "production":
+        raise RuntimeError(
+            "PRODUCT_QR_SIGNING_KEY must be set in production. Generate one with: "
+            "python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+        )
+    _PRODUCT_QR_SIGNING_KEY = "development-only-product-qr-key-change-before-deploy"
+    warnings.warn(
+        "Using the development-only PRODUCT_QR_SIGNING_KEY. Set a unique secret before deployment.",
+        stacklevel=2,
+    )
+if ENV == "production" and len(_PRODUCT_QR_SIGNING_KEY) < 32:
+    raise RuntimeError("PRODUCT_QR_SIGNING_KEY must contain at least 32 characters in production.")
+PRODUCT_QR_SIGNING_KEY = _PRODUCT_QR_SIGNING_KEY
+
 # Optional GenAI explanation feature (rag/). If no API key is set, the
 # /explain and /policy/ask endpoints still work using retrieval alone (see
 # rag/explain.py) - they just skip the generative step. This mirrors the
