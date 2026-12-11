@@ -113,6 +113,7 @@ def init_db():
                 tenant_id TEXT PRIMARY KEY,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 min_severity TEXT NOT NULL DEFAULT 'high',
+                email_recipient TEXT,
                 updated_at TEXT NOT NULL
             );
 
@@ -124,6 +125,10 @@ def init_db():
                 payload_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
                 attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT,
+                last_error TEXT,
+                sent_at TEXT,
+                processing_started_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 UNIQUE(tenant_id, alert_id)
@@ -159,6 +164,33 @@ def init_db():
                 "UPDATE product_scan_alerts SET last_seen_at = updated_at "
                 "WHERE last_seen_at IS NULL"
             )
+
+        settings_columns = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(product_alert_notification_settings)"
+            )
+        }
+        if "email_recipient" not in settings_columns:
+            conn.execute(
+                "ALTER TABLE product_alert_notification_settings ADD COLUMN email_recipient TEXT"
+            )
+
+        outbox_columns = {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(product_alert_notification_outbox)"
+            )
+        }
+        for column, definition in {
+            "next_attempt_at": "TEXT",
+            "last_error": "TEXT",
+            "sent_at": "TEXT",
+            "processing_started_at": "TEXT",
+        }.items():
+            if column not in outbox_columns:
+                conn.execute(
+                    "ALTER TABLE product_alert_notification_outbox "
+                    f"ADD COLUMN {column} {definition}"
+                )
 
     if SEED_DEMO_DATA:
         _seed_demo_data()
@@ -489,16 +521,25 @@ def _upsert_alert_notification(tenant_id: str, alert: Dict[str, Any]) -> None:
 def get_product_alert_notification_settings(tenant_id: str) -> Dict[str, Any]:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT enabled, min_severity, updated_at FROM product_alert_notification_settings WHERE tenant_id = ?",
+            "SELECT enabled, min_severity, email_recipient, updated_at "
+            "FROM product_alert_notification_settings WHERE tenant_id = ?",
             (tenant_id,),
         ).fetchone()
     if row is None:
-        return {"tenant_id": tenant_id, "enabled": True, "min_severity": "high", "updated_at": None}
-    return {"tenant_id": tenant_id, "enabled": bool(row["enabled"]), "min_severity": row["min_severity"], "updated_at": row["updated_at"]}
+        return {
+            "tenant_id": tenant_id, "enabled": True, "min_severity": "high",
+            "email_recipient": None, "updated_at": None,
+        }
+    return {
+        "tenant_id": tenant_id, "enabled": bool(row["enabled"]),
+        "min_severity": row["min_severity"],
+        "email_recipient": row["email_recipient"], "updated_at": row["updated_at"],
+    }
 
 
 def update_product_alert_notification_settings(
-    tenant_id: str, enabled: bool, min_severity: str
+    tenant_id: str, enabled: bool, min_severity: str,
+    email_recipient: Optional[str] = None,
 ) -> Dict[str, Any]:
     if min_severity not in {"high", "critical"}:
         raise ValueError("min_severity must be high or critical")
@@ -506,14 +547,16 @@ def update_product_alert_notification_settings(
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO product_alert_notification_settings (tenant_id, enabled, min_severity, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO product_alert_notification_settings
+                (tenant_id, enabled, min_severity, email_recipient, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(tenant_id) DO UPDATE SET
                 enabled = excluded.enabled,
                 min_severity = excluded.min_severity,
+                email_recipient = excluded.email_recipient,
                 updated_at = excluded.updated_at
             """,
-            (tenant_id, int(enabled), min_severity, now),
+            (tenant_id, int(enabled), min_severity, email_recipient, now),
         )
     return get_product_alert_notification_settings(tenant_id)
 
@@ -521,7 +564,7 @@ def update_product_alert_notification_settings(
 def get_product_alert_notification_outbox(
     tenant_id: str, status: Optional[str] = None, limit: int = 50
 ) -> List[Dict[str, Any]]:
-    if status is not None and status not in {"pending", "sent", "failed"}:
+    if status is not None and status not in {"pending", "processing", "sent", "failed"}:
         raise ValueError("invalid notification status")
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100")
@@ -546,6 +589,99 @@ def get_product_alert_notification_outbox(
         item["payload"] = json.loads(item.pop("payload_json"))
         items.append(item)
     return items
+
+
+def claim_pending_product_alert_notifications(
+    limit: int = 20, lease_minutes: int = 5
+) -> List[Dict[str, Any]]:
+    """Atomically claim due notifications; stale worker leases can be reclaimed."""
+    if not 1 <= limit <= 100 or not 1 <= lease_minutes <= 60:
+        raise ValueError("invalid claim limit or lease")
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    stale_before = (now_dt - timedelta(minutes=lease_minutes)).isoformat()
+    claimed = []
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM product_alert_notification_outbox
+            WHERE (status = 'pending' AND
+                   (next_attempt_at IS NULL OR next_attempt_at <= ?))
+               OR (status = 'processing' AND processing_started_at <= ?)
+            ORDER BY created_at, id LIMIT ?
+            """,
+            (now, stale_before, limit),
+        ).fetchall()
+        for row in rows:
+            cursor = conn.execute(
+                """
+                UPDATE product_alert_notification_outbox
+                SET status = 'processing', attempts = attempts + 1,
+                    processing_started_at = ?, updated_at = ?
+                WHERE id = ? AND (
+                    (status = 'pending' AND
+                     (next_attempt_at IS NULL OR next_attempt_at <= ?))
+                    OR (status = 'processing' AND processing_started_at <= ?)
+                )
+                """,
+                (now, now, row["id"], now, stale_before),
+            )
+            if cursor.rowcount != 1:
+                continue
+            item = dict(row)
+            item["attempts"] += 1
+            item["payload"] = json.loads(item.pop("payload_json"))
+            settings = conn.execute(
+                "SELECT email_recipient FROM product_alert_notification_settings "
+                "WHERE tenant_id = ?",
+                (item["tenant_id"],),
+            ).fetchone()
+            item["email_recipient"] = settings["email_recipient"] if settings else None
+            claimed.append(item)
+    return claimed
+
+
+def mark_product_alert_notification_sent(notification_id: int) -> None:
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE product_alert_notification_outbox
+            SET status = 'sent', sent_at = ?, updated_at = ?,
+                last_error = NULL, next_attempt_at = NULL,
+                processing_started_at = NULL
+            WHERE id = ? AND status = 'processing'
+            """,
+            (now, now, notification_id),
+        )
+
+
+def mark_product_alert_notification_failed(
+    notification_id: int, attempts: int, error: str, max_attempts: int = 5
+) -> None:
+    """Schedule exponential retry, or move the event to terminal failed state."""
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be positive")
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    terminal = attempts >= max_attempts
+    delay_seconds = min(60 * (2 ** max(attempts - 1, 0)), 3600)
+    next_attempt = None if terminal else (
+        now_dt + timedelta(seconds=delay_seconds)
+    ).isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE product_alert_notification_outbox
+            SET status = ?, next_attempt_at = ?, last_error = ?,
+                processing_started_at = NULL, updated_at = ?
+            WHERE id = ? AND status = 'processing'
+            """,
+            (
+                "failed" if terminal else "pending", next_attempt,
+                str(error)[:500], now, notification_id,
+            ),
+        )
 
 
 def get_product_scan_alerts(
