@@ -2,7 +2,7 @@
 from fastapi.testclient import TestClient
 
 from api.main import app
-from product_auth.scan_service import haversine_km, compute_scan_features
+from product_auth.scan_service import haversine_km, compute_scan_features, apply_location_anomaly_rule
 import product_auth.qr_service as qr_service
 from product_auth.qr_service import generate_serial, generate_qr_svg, sign_product_identity
 from core import db
@@ -54,6 +54,26 @@ class TestQRGeneration:
             "https://verify.example.test/verify/tenant_1/PRD-ABC123"
             f"?sig={sign_product_identity('PRD-ABC123', 'tenant_1')}"
         )
+
+
+class TestLocationAnomalyRule:
+    def test_impossible_travel_overrides_low_model_risk(self):
+        result = apply_location_anomaly_rule(
+            0.08, 0, {"max_travel_speed_kmh": 1200.0}
+        )
+        assert result["risk_score"] == 0.95
+        assert result["risk_class"] == 1
+        assert result["location_anomaly_detected"] is True
+        assert result["risk_override_applied"] is True
+
+    def test_normal_travel_preserves_model_assessment(self):
+        result = apply_location_anomaly_rule(
+            0.21, 0, {"max_travel_speed_kmh": 80.0}
+        )
+        assert result["risk_score"] == 0.21
+        assert result["risk_class"] == 0
+        assert result["location_anomaly_detected"] is False
+        assert result["risk_override_applied"] is False
 
 
 class TestScanFeatures:
@@ -161,6 +181,8 @@ class TestScanEndpoint:
         # two scans, ~1150km apart, seconds apart in wall-clock test time -
         # should read as high risk under the impossible-travel signal
         assert data["risk_class"] == 1
+        assert data["location_anomaly_detected"] is True
+        assert data["risk_override_applied"] is True
 
     def test_cannot_scan_another_tenants_product(self):
         reg = client.post("/products/register", json={"product_name": "Bag"}, headers=AUTH_1).json()
@@ -171,6 +193,41 @@ class TestScanEndpoint:
         )
         data = response.json()
         assert data["verified"] is False
+
+
+class TestTenantScanAnalyticsEndpoint:
+    def test_requires_auth(self):
+        response = client.get("/products/scan-analytics")
+        assert response.status_code == 401
+
+    def test_analytics_are_tenant_scoped_and_count_repeats(self):
+        reg = client.post(
+            "/products/register", json={"product_name": "Analytics Test Item"}, headers=AUTH_1
+        ).json()
+        serial = reg["product"]["serial"]
+        # Seed these two scan events directly so this analytics test is
+        # independent of fraud-model behavior and unrelated endpoint fixtures.
+        db.record_scan(serial, "tenant_1", DELHI[0], DELHI[1])
+        db.record_scan(serial, "tenant_1", MUMBAI[0], MUMBAI[1])
+
+        own = client.get("/products/scan-analytics?window_hours=24&limit=100", headers=AUTH_1)
+        other = client.get("/products/scan-analytics?window_hours=24&limit=100", headers=AUTH_2)
+
+        assert own.status_code == 200
+        payload = own.json()
+        assert payload["tenant_id"] == "tenant_1"
+        assert payload["summary"]["total_scans"] >= 2
+        assert payload["summary"]["repeated_products"] >= 1
+        assert any(item["serial"] == serial for item in payload["repeated_products"])
+        assert other.status_code == 200
+        assert other.json()["tenant_id"] == "tenant_2"
+        assert all(item["serial"] != serial for item in other.json()["repeated_products"])
+
+    def test_rejects_out_of_range_window_and_limit(self):
+        bad_window = client.get("/products/scan-analytics?window_hours=721", headers=AUTH_1)
+        bad_limit = client.get("/products/scan-analytics?limit=101", headers=AUTH_1)
+        assert bad_window.status_code == 422
+        assert bad_limit.status_code == 422
 
 
 class TestProductHistoryEndpoint:
