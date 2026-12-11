@@ -195,6 +195,44 @@ class TestScanEndpoint:
         assert data["verified"] is False
 
 
+class TestTenantScanAnalyticsEndpoint:
+    def test_requires_auth(self):
+        response = client.get("/products/scan-analytics")
+        assert response.status_code == 401
+
+    def test_analytics_are_tenant_scoped_and_count_repeats(self):
+        reg = client.post(
+            "/products/register", json={"product_name": "Analytics Test Item"}, headers=AUTH_1
+        ).json()
+        serial = reg["product"]["serial"]
+        client.post(
+            "/scan", json={"serial": serial, "latitude": DELHI[0], "longitude": DELHI[1]}, headers=AUTH_1
+        )
+        client.post(
+            "/scan", json={"serial": serial, "latitude": MUMBAI[0], "longitude": MUMBAI[1]}, headers=AUTH_1
+        )
+
+        own = client.get("/products/scan-analytics?window_hours=24&limit=10", headers=AUTH_1)
+        other = client.get("/products/scan-analytics?window_hours=24&limit=10", headers=AUTH_2)
+
+        assert own.status_code == 200
+        payload = own.json()
+        assert payload["tenant_id"] == "tenant_1"
+        assert payload["summary"]["total_scans"] >= 2
+        assert payload["summary"]["repeated_products"] >= 1
+        assert any(item["serial"] == serial for item in payload["repeated_products"])
+        assert other.status_code == 200
+        assert other.json()["tenant_id"] == "tenant_2"
+        assert all(item["serial"] != serial for item in other.json()["repeated_products"])
+        assert other.json()["summary"]["total_scans"] == 0
+
+    def test_rejects_out_of_range_window_and_limit(self):
+        bad_window = client.get("/products/scan-analytics?window_hours=721", headers=AUTH_1)
+        bad_limit = client.get("/products/scan-analytics?limit=101", headers=AUTH_1)
+        assert bad_window.status_code == 422
+        assert bad_limit.status_code == 422
+
+
 class TestProductHistoryEndpoint:
     def test_requires_auth(self):
         response = client.get("/products/PRD-X/history")
