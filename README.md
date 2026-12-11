@@ -762,6 +762,16 @@ Authentication can be switched between API Key, JWT Token (with in-dashboard log
 
 ---
 
+## Product QR Verification
+
+Product QR codes contain a standard browser-openable URL in the form `/verify/{tenant_id}/{serial}?sig={signature}`. The signature is an HMAC-SHA256 over the tenant ID and serial. The public, read-only verification page rejects missing or modified signatures before checking the product registry. This proves the URL was issued by this platform and has not been altered; it does not prove that the physical item or QR label has not been cloned. Use the authenticated `POST /scan` endpoint for scan-risk analysis.
+
+Set `PUBLIC_VERIFICATION_BASE_URL` to the externally reachable HTTPS origin before generating production QR codes (for example, `https://verify.example.com`). Production startup rejects a non-HTTPS value. The development default is `http://localhost:8000`.
+
+Set a dedicated `PRODUCT_QR_SIGNING_KEY` in production. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Production requires at least 32 characters. Do not reuse `JWT_SECRET_KEY`. Keep this key stable: changing it invalidates already printed QR codes unless a key-rotation strategy is implemented. The development fallback is not suitable for deployment.
+
+---
+
 ## Configuration
 
 All configuration is via environment variables:
@@ -772,6 +782,8 @@ All configuration is via environment variables:
 | `MLFLOW_TRACKING_URI` | `sqlite:///mlflow.db` | MLflow backend store URI |
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker address(es) |
 | `API_BASE_URL` | `http://localhost:8000` | Used by the Streamlit app to reach the API |
+| `PUBLIC_VERIFICATION_BASE_URL` | `http://localhost:8000` | Public origin embedded in product QR codes; set to your HTTPS verification domain in production |
+| `PRODUCT_QR_SIGNING_KEY` | Development-only fallback | Dedicated HMAC key for product QR signatures; required (32+ characters) in production |
 
 In Docker Compose these are set in the `environment` blocks of each service definition.
 
