@@ -794,6 +794,7 @@ All configuration is via environment variables:
 | `API_BASE_URL` | `http://localhost:8000` | Used by the Streamlit app to reach the API |
 | `PUBLIC_VERIFICATION_BASE_URL` | `http://localhost:8000` | Public origin embedded in product QR codes; set to your HTTPS verification domain in production |
 | `PRODUCT_QR_SIGNING_KEY` | Development-only fallback | Dedicated HMAC key for product QR signatures; required (32+ characters) in production |
+| `PRODUCT_ALERT_DEDUP_WINDOW_MINUTES` | `30` | Window for coalescing repeated active alerts (0 disables; max 1440) |
 
 In Docker Compose these are set in the `environment` blocks of each service definition.
 
@@ -874,3 +875,10 @@ curl -X PATCH http://localhost:8000/products/alerts/123 \
   -H "Content-Type: application/json" \
   -d '{"status":"acknowledged"}'
 ```
+
+
+### Alert deduplication
+
+Repeated alerts for the same tenant, product serial, and alert type are coalesced while an alert remains open or acknowledged and is seen again within the configured window. The existing alert's occurrence count increases, its last-seen timestamp advances, and its severity/risk score can only increase. Resolved alerts are not reopened or reused; a later event creates a new alert.
+
+Configure `PRODUCT_ALERT_DEDUP_WINDOW_MINUTES` from 0 to 1440 (default: 30). Set it to `0` to disable deduplication. The deduplication query is tenant-scoped and keyed by serial plus alert type.
