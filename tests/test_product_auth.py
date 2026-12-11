@@ -442,3 +442,82 @@ class TestProductAlertNotificationOutbox:
             headers=AUTH_1,
         )
         assert response.status_code == 422
+
+
+class TestProductAlertEmailDelivery:
+    def test_notification_worker_marks_successful_delivery(self):
+        from notifications.worker import process_notification_batch
+
+        db.update_product_alert_notification_settings(
+            "tenant_1", True, "high", "ops@example.com"
+        )
+        alert = db.create_product_scan_alert(
+            tenant_id="tenant_1", serial="PRD-EMAIL-001",
+            alert_type="unregistered_serial", severity="critical",
+            risk_score=1.0, message="Unknown serial", details={},
+            dedup_window_minutes=0,
+        )
+        delivered = []
+        count = process_notification_batch(
+            sender=lambda recipient, payload: delivered.append((recipient, payload))
+        )
+        assert count >= 1
+        assert any(item[0] == "ops@example.com" and item[1]["alert_id"] == alert["id"] for item in delivered)
+        rows = db.get_product_alert_notification_outbox("tenant_1", status="sent")
+        assert any(item["alert_id"] == alert["id"] for item in rows)
+
+    def test_notification_worker_retries_and_then_marks_terminal_failure(self):
+        from notifications.worker import process_notification_batch
+
+        db.update_product_alert_notification_settings(
+            "tenant_1", True, "high", "ops@example.com"
+        )
+        alert = db.create_product_scan_alert(
+            tenant_id="tenant_1", serial="PRD-EMAIL-002",
+            alert_type="unregistered_serial", severity="critical",
+            risk_score=1.0, message="Unknown serial", details={},
+            dedup_window_minutes=0,
+        )
+        process_notification_batch(sender=lambda recipient, payload: (_ for _ in ()).throw(RuntimeError("SMTP unavailable")))
+        rows = db.get_product_alert_notification_outbox("tenant_1")
+        item = next(row for row in rows if row["alert_id"] == alert["id"])
+        assert item["status"] == "pending"
+        assert item["attempts"] == 1
+        assert "SMTP unavailable" in item["last_error"]
+        # Force the due time so the test can exhaust retries without sleeping.
+        with db.get_conn() as conn:
+            conn.execute(
+                "UPDATE product_alert_notification_outbox SET next_attempt_at = NULL "
+                "WHERE id = ?", (item["id"],)
+            )
+        for _ in range(4):
+            process_notification_batch(
+                sender=lambda recipient, payload: (_ for _ in ()).throw(RuntimeError("SMTP unavailable"))
+            )
+            with db.get_conn() as conn:
+                conn.execute(
+                    "UPDATE product_alert_notification_outbox SET next_attempt_at = NULL "
+                    "WHERE id = ?", (item["id"],)
+                )
+        final = next(row for row in db.get_product_alert_notification_outbox("tenant_1") if row["id"] == item["id"])
+        assert final["status"] == "failed"
+        assert final["attempts"] == 5
+
+    def test_settings_api_accepts_email_recipient_and_keeps_tenant_scope(self):
+        response = client.patch(
+            "/products/notification-settings",
+            json={"enabled": True, "min_severity": "high", "email_recipient": "alerts@example.com"},
+            headers=AUTH_1,
+        )
+        assert response.status_code == 200
+        assert response.json()["email_recipient"] == "alerts@example.com"
+        other = client.get("/products/notification-settings", headers=AUTH_2)
+        assert other.json()["email_recipient"] is None
+
+    def test_settings_api_rejects_invalid_email(self):
+        response = client.patch(
+            "/products/notification-settings",
+            json={"enabled": True, "min_severity": "high", "email_recipient": "not-an-email"},
+            headers=AUTH_1,
+        )
+        assert response.status_code == 422
