@@ -205,12 +205,10 @@ class TestTenantScanAnalyticsEndpoint:
             "/products/register", json={"product_name": "Analytics Test Item"}, headers=AUTH_1
         ).json()
         serial = reg["product"]["serial"]
-        client.post(
-            "/scan", json={"serial": serial, "latitude": DELHI[0], "longitude": DELHI[1]}, headers=AUTH_1
-        )
-        client.post(
-            "/scan", json={"serial": serial, "latitude": MUMBAI[0], "longitude": MUMBAI[1]}, headers=AUTH_1
-        )
+        # Seed these two scan events directly so this analytics test is
+        # independent of fraud-model behavior and unrelated endpoint fixtures.
+        db.record_scan(serial, "tenant_1", DELHI[0], DELHI[1])
+        db.record_scan(serial, "tenant_1", MUMBAI[0], MUMBAI[1])
 
         own = client.get("/products/scan-analytics?window_hours=24&limit=10", headers=AUTH_1)
         other = client.get("/products/scan-analytics?window_hours=24&limit=10", headers=AUTH_2)
