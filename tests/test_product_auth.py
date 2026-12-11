@@ -515,6 +515,13 @@ class TestProductAlertEmailDelivery:
         assert attempts[-1]["status"] == "failed"
 
     def test_settings_api_accepts_email_recipient_and_keeps_tenant_scope(self):
+        # Reset this tenant's state so the assertion is independent of test order.
+        reset = client.patch(
+            "/products/notification-settings",
+            json={"enabled": True, "min_severity": "high", "email_recipient": None},
+            headers=AUTH_2,
+        )
+        assert reset.status_code == 200
         response = client.patch(
             "/products/notification-settings",
             json={"enabled": True, "min_severity": "high", "email_recipient": "alerts@example.com"},
