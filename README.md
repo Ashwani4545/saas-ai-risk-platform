@@ -794,6 +794,7 @@ All configuration is via environment variables:
 | `API_BASE_URL` | `http://localhost:8000` | Used by the Streamlit app to reach the API |
 | `PUBLIC_VERIFICATION_BASE_URL` | `http://localhost:8000` | Public origin embedded in product QR codes; set to your HTTPS verification domain in production |
 | `PRODUCT_QR_SIGNING_KEY` | Development-only fallback | Dedicated HMAC key for product QR signatures; required (32+ characters) in production |
+| `PRODUCT_ALERT_DEDUP_WINDOW_MINUTES` | `30` | Window for coalescing repeated active alerts (0 disables; max 1440) |
 
 In Docker Compose these are set in the `environment` blocks of each service definition.
 
@@ -874,3 +875,21 @@ curl -X PATCH http://localhost:8000/products/alerts/123 \
   -H "Content-Type: application/json" \
   -d '{"status":"acknowledged"}'
 ```
+
+
+### Alert deduplication
+
+Repeated alerts for the same tenant, product serial, and alert type are coalesced while an alert remains open or acknowledged and is seen again within the configured window. The existing alert's occurrence count increases, its last-seen timestamp advances, and its severity/risk score can only increase. Resolved alerts are not reopened or reused; a later event creates a new alert.
+
+Configure `PRODUCT_ALERT_DEDUP_WINDOW_MINUTES` from 0 to 1440 (default: 30). Set it to `0` to disable deduplication. The deduplication query is tenant-scoped and keyed by serial plus alert type.
+
+
+### Tenant alert notification outbox
+
+The platform stores notification events in a durable SQLite outbox when a fraud alert is created. Each tenant can configure notifications using:
+
+- `GET /products/notification-settings` — read the authenticated tenant's settings.
+- `PATCH /products/notification-settings` — update `enabled` and `min_severity` (`high` or `critical`).
+- `GET /products/notifications?status=pending&limit=50` — inspect queued events (`pending`, `sent`, or `failed`).
+
+The default is enabled with a `high` severity threshold. Tenant scope is always taken from authentication. Repeated scans that deduplicate into an existing alert refresh its pending outbox payload rather than creating a separate queue item. This release provides durable queueing and inspection only; it does not send email or webhooks. A delivery worker/provider, retry policy, and SSRF-safe webhook configuration must be added before external delivery is enabled.

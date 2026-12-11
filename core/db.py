@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from core.config import DATABASE_PATH, SEED_DEMO_DATA
+from core.config import DATABASE_PATH, SEED_DEMO_DATA, PRODUCT_ALERT_DEDUP_WINDOW_MINUTES
 
 _lock = threading.Lock()
 
@@ -104,8 +104,33 @@ def init_db():
                 details_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'open',
                 created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                occurrence_count INTEGER NOT NULL DEFAULT 1,
+                last_seen_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS product_alert_notification_settings (
+                tenant_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                min_severity TEXT NOT NULL DEFAULT 'high',
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS product_alert_notification_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                alert_id INTEGER NOT NULL,
+                severity TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(tenant_id, alert_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_alert_notification_outbox_tenant_status
+                ON product_alert_notification_outbox(tenant_id, status, created_at);
 
             CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_status_created
                 ON product_scan_alerts(tenant_id, status, created_at);
@@ -117,6 +142,23 @@ def init_db():
                 ON scan_events(tenant_id, serial, scanned_at);
             """
         )
+
+        alert_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(product_scan_alerts)")
+        }
+        if "occurrence_count" not in alert_columns:
+            conn.execute(
+                "ALTER TABLE product_scan_alerts "
+                "ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 1"
+            )
+        if "last_seen_at" not in alert_columns:
+            conn.execute(
+                "ALTER TABLE product_scan_alerts ADD COLUMN last_seen_at TEXT"
+            )
+            conn.execute(
+                "UPDATE product_scan_alerts SET last_seen_at = updated_at "
+                "WHERE last_seen_at IS NULL"
+            )
 
     if SEED_DEMO_DATA:
         _seed_demo_data()
@@ -333,30 +375,177 @@ def create_product_scan_alert(
     risk_score: float,
     message: str,
     details: Dict[str, Any],
+    dedup_window_minutes: int = PRODUCT_ALERT_DEDUP_WINDOW_MINUTES,
 ) -> Dict[str, Any]:
-    """Persist one risk event for the owning tenant."""
+    """Create an alert or update a matching active alert within the dedup window."""
     if severity not in {"high", "critical"}:
         raise ValueError("severity must be high or critical")
+    if not 0 <= dedup_window_minutes <= 1440:
+        raise ValueError("dedup_window_minutes must be between 0 and 1440")
+    now = _now()
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(minutes=dedup_window_minutes)
+    ).isoformat()
+    with get_conn() as conn:
+        existing = None
+        if dedup_window_minutes:
+            existing = conn.execute(
+                """
+                SELECT * FROM product_scan_alerts
+                WHERE tenant_id = ? AND serial = ? AND alert_type = ?
+                  AND status IN ('open', 'acknowledged')
+                  AND last_seen_at >= ?
+                ORDER BY last_seen_at DESC, id DESC LIMIT 1
+                """,
+                (tenant_id, serial, alert_type, cutoff),
+            ).fetchone()
+
+        if existing:
+            conn.execute(
+                """
+                UPDATE product_scan_alerts
+                SET occurrence_count = occurrence_count + 1,
+                    risk_score = MAX(risk_score, ?),
+                    severity = CASE
+                        WHEN severity = 'critical' OR ? = 'critical' THEN 'critical'
+                        ELSE 'high'
+                    END,
+                    details_json = ?, updated_at = ?, last_seen_at = ?
+                WHERE id = ? AND tenant_id = ?
+                """,
+                (
+                    float(risk_score), severity, json.dumps(details, sort_keys=True),
+                    now, now, existing["id"], tenant_id,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
+                (existing["id"], tenant_id),
+            ).fetchone()
+            result = dict(row)
+            result["deduplicated"] = True
+        else:
+            cursor = conn.execute(
+                """
+                INSERT INTO product_scan_alerts
+                    (tenant_id, serial, alert_type, severity, risk_score, message,
+                     details_json, status, created_at, updated_at,
+                     occurrence_count, last_seen_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, ?)
+                """,
+                (
+                    tenant_id, serial, alert_type, severity, float(risk_score),
+                    message, json.dumps(details, sort_keys=True), now, now, now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
+                (cursor.lastrowid, tenant_id),
+            ).fetchone()
+            result = dict(row)
+            result["deduplicated"] = False
+    result["details"] = json.loads(result.pop("details_json"))
+    _upsert_alert_notification(tenant_id, result)
+    return result
+
+
+def _upsert_alert_notification(tenant_id: str, alert: Dict[str, Any]) -> None:
+    """Persist one tenant-scoped pending notification per alert; no network I/O."""
+    with get_conn() as conn:
+        settings = conn.execute(
+            "SELECT enabled, min_severity FROM product_alert_notification_settings WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+        enabled = bool(settings["enabled"]) if settings else True
+        minimum = settings["min_severity"] if settings else "high"
+        severity_rank = {"high": 1, "critical": 2}
+        if not enabled or severity_rank.get(alert["severity"], 0) < severity_rank[minimum]:
+            return
+        payload = {
+            "event": "product.fraud_alert", "alert_id": alert["id"],
+            "serial": alert["serial"], "alert_type": alert["alert_type"],
+            "severity": alert["severity"], "risk_score": alert["risk_score"],
+            "message": alert["message"],
+            "occurrence_count": alert.get("occurrence_count", 1),
+            "last_seen_at": alert.get("last_seen_at", alert["updated_at"]),
+            "details": alert.get("details", {}),
+        }
+        now = _now()
+        conn.execute(
+            """
+            INSERT INTO product_alert_notification_outbox
+                (tenant_id, alert_id, severity, payload_json, status, attempts, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
+            ON CONFLICT(tenant_id, alert_id) DO UPDATE SET
+                severity = excluded.severity,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            WHERE product_alert_notification_outbox.status = 'pending'
+            """,
+            (tenant_id, alert["id"], alert["severity"], json.dumps(payload, sort_keys=True), now, now),
+        )
+
+
+def get_product_alert_notification_settings(tenant_id: str) -> Dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT enabled, min_severity, updated_at FROM product_alert_notification_settings WHERE tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+    if row is None:
+        return {"tenant_id": tenant_id, "enabled": True, "min_severity": "high", "updated_at": None}
+    return {"tenant_id": tenant_id, "enabled": bool(row["enabled"]), "min_severity": row["min_severity"], "updated_at": row["updated_at"]}
+
+
+def update_product_alert_notification_settings(
+    tenant_id: str, enabled: bool, min_severity: str
+) -> Dict[str, Any]:
+    if min_severity not in {"high", "critical"}:
+        raise ValueError("min_severity must be high or critical")
     now = _now()
     with get_conn() as conn:
-        cursor = conn.execute(
+        conn.execute(
             """
-            INSERT INTO product_scan_alerts
-                (tenant_id, serial, alert_type, severity, risk_score, message,
-                 details_json, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+            INSERT INTO product_alert_notification_settings (tenant_id, enabled, min_severity, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(tenant_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                min_severity = excluded.min_severity,
+                updated_at = excluded.updated_at
             """,
-            (tenant_id, serial, alert_type, severity, float(risk_score),
-             message, json.dumps(details, sort_keys=True), now, now),
+            (tenant_id, int(enabled), min_severity, now),
         )
-        alert_id = cursor.lastrowid
-        row = conn.execute(
-            "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
-            (alert_id, tenant_id),
-        ).fetchone()
-    result = dict(row)
-    result["details"] = json.loads(result.pop("details_json"))
-    return result
+    return get_product_alert_notification_settings(tenant_id)
+
+
+def get_product_alert_notification_outbox(
+    tenant_id: str, status: Optional[str] = None, limit: int = 50
+) -> List[Dict[str, Any]]:
+    if status is not None and status not in {"pending", "sent", "failed"}:
+        raise ValueError("invalid notification status")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    with get_conn() as conn:
+        if status:
+            rows = conn.execute(
+                """SELECT * FROM product_alert_notification_outbox
+                   WHERE tenant_id = ? AND status = ?
+                   ORDER BY created_at DESC, id DESC LIMIT ?""",
+                (tenant_id, status, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT * FROM product_alert_notification_outbox
+                   WHERE tenant_id = ?
+                   ORDER BY created_at DESC, id DESC LIMIT ?""",
+                (tenant_id, limit),
+            ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["payload"] = json.loads(item.pop("payload_json"))
+        items.append(item)
+    return items
 
 
 def get_product_scan_alerts(
@@ -417,6 +606,7 @@ def update_product_scan_alert_status(
         ).fetchone()
     result = dict(row)
     result["details"] = json.loads(result.pop("details_json"))
+    _upsert_alert_notification(tenant_id, result)
     return result
 
 

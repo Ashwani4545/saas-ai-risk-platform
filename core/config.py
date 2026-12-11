@@ -74,3 +74,11 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "anthropic" if os.getenv("ANTHROPIC_API
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "claude-sonnet-4-6")
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "8"))
+
+
+# Suppress repeated matching alerts for a short window while counting occurrences.
+PRODUCT_ALERT_DEDUP_WINDOW_MINUTES = int(
+    os.getenv("PRODUCT_ALERT_DEDUP_WINDOW_MINUTES", "30")
+)
+if not 0 <= PRODUCT_ALERT_DEDUP_WINDOW_MINUTES <= 1440:
+    raise RuntimeError("PRODUCT_ALERT_DEDUP_WINDOW_MINUTES must be between 0 and 1440")
