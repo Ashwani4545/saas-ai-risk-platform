@@ -38,8 +38,10 @@ def _prepare_postgres_sql(query: str) -> str:
 
 
 class _PostgresConnection:
-    def __init__(self, connection):
+    def __init__(self, connection, release=None):
         self._connection = connection
+        self._release = release
+        self._closed = False
 
     def execute(self, query, params=()):
         # psycopg starts a transaction on the first statement; SELECT 1 is the
@@ -58,19 +60,62 @@ class _PostgresConnection:
         self._connection.commit()
 
     def close(self):
-        self._connection.close()
+        if self._closed:
+            return
+        self._closed = True
+        if self._release is not None:
+            self._release(self._connection)
+        else:
+            self._connection.close()
+
+
+_pool_lock = threading.Lock()
+_postgres_pool = None
+
+
+def _get_postgres_pool():
+    """Return the process-wide PostgreSQL pool, creating it on first use."""
+    global _postgres_pool
+    if _postgres_pool is None:
+        with _pool_lock:
+            if _postgres_pool is None:
+                try:
+                    from psycopg.rows import dict_row
+                    from psycopg_pool import ConnectionPool
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "PostgreSQL DATABASE_URL requires psycopg[binary,pool]. "
+                        "Install project requirements."
+                    ) from exc
+                min_size = int(os.getenv("POSTGRES_POOL_MIN_SIZE", "1"))
+                max_size = int(os.getenv("POSTGRES_POOL_MAX_SIZE", "10"))
+                timeout = float(os.getenv("POSTGRES_POOL_TIMEOUT_SECONDS", "5"))
+                if min_size < 0 or max_size < 1 or min_size > max_size or timeout <= 0:
+                    raise RuntimeError(
+                        "Invalid PostgreSQL pool settings: require min_size >= 0, "
+                        "max_size >= 1, min_size <= max_size, and timeout > 0."
+                    )
+                pool = ConnectionPool(
+                    conninfo=DATABASE_URL,
+                    min_size=min_size,
+                    max_size=max_size,
+                    timeout=timeout,
+                    kwargs={"row_factory": dict_row, "connect_timeout": 5},
+                    open=False,
+                )
+                pool.open(wait=True)
+                _postgres_pool = pool
+    return _postgres_pool
 
 
 def _connect():
     if _is_postgres():
+        pool = _get_postgres_pool()
         try:
-            import psycopg
-            from psycopg.rows import dict_row
-        except ImportError as exc:
-            raise RuntimeError("PostgreSQL DATABASE_URL requires psycopg. Install project requirements.") from exc
-        return _PostgresConnection(
-            psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=5)
-        )
+            connection = pool.getconn()
+        except Exception as exc:
+            raise RuntimeError("Unable to acquire a PostgreSQL connection from the pool.") from exc
+        return _PostgresConnection(connection, release=pool.putconn)
     os.makedirs(os.path.dirname(DATABASE_PATH) or ".", exist_ok=True)
     conn = sqlite3.connect(DATABASE_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row

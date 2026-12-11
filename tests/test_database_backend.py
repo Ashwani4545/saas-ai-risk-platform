@@ -65,3 +65,16 @@ def test_postgres_connection_wrapper_translates_queries_and_splits_schema():
     assert raw.executed[0] == ("SELECT * FROM users WHERE username = %s", ("alice",))
     assert raw.executed[1][0] == "CREATE TABLE a (id INTEGER)"
     assert raw.executed[2][0] == "CREATE TABLE b (id INTEGER)"
+
+
+
+def test_postgres_connection_wrapper_returns_pooled_connection_once():
+    raw = _FakeConnection()
+    released = []
+    connection = _PostgresConnection(raw, release=released.append)
+
+    connection.close()
+    connection.close()
+
+    assert released == [raw]
+    assert raw.executed == []
