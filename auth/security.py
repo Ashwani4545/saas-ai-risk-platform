@@ -84,8 +84,8 @@ def validate_api_key(api_key: str) -> Optional[Dict[str, Any]]:
     return key_data
 
 
-def generate_api_key(tenant_id: str, permissions: Optional[list] = None) -> str:
-    return db.create_api_key(tenant_id, permissions)
+def generate_api_key(tenant_id: str, permissions: Optional[list] = None, rate_limit: int = 1000) -> str:
+    return db.create_api_key(tenant_id, permissions, rate_limit=rate_limit)
 
 
 async def get_current_user(

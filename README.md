@@ -933,3 +933,41 @@ curl "http://localhost:8000/auth/api-keys/usage?window_hours=24" \\
 The response is scoped to the authenticated administrator's tenant and reports a non-secret key fingerprint, active/revoked status, configured requests-per-minute quota, total/allowed/blocked requests in the selected window, current-minute usage and remaining quota, plus hourly buckets. Usage is aggregated into minute-level SQLite records; raw API keys and request payloads are never stored. Only requests that pass through the API-key rate-limit dependency are counted. JWT-authenticated traffic is not included. The default window is 24 hours (maximum 720 hours); up to 100 keys are returned.
 
 Operational note: SQLite serializes writes. This provides durable analytics for a single shared database deployment, but high-throughput multi-instance deployments should move this usage aggregation store to a shared transactional database.
+
+
+### API key management and quota controls (admin only)
+
+Administrators can create keys with a custom requests-per-minute quota, inspect
+metadata for keys belonging to their tenant, update an active key's quota,
+revoke a key, or rotate it. Quotas are enforced by the same rate limiter used by
+API requests. Allowed quota range: **1–100,000 requests/minute**.
+
+```bash
+# Create a key with a custom quota and permissions
+curl -X POST http://localhost:8000/auth/api-keys \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"permissions":["read","predict"],"rate_limit_per_minute":250}'
+
+# List metadata for this tenant; secrets and stored digests are never returned
+curl http://localhost:8000/auth/api-keys \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# Update an active key's quota using its 16-character fingerprint
+curl -X PATCH http://localhost:8000/auth/api-keys/<fingerprint> \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"rate_limit_per_minute":500}'
+
+# Revoke or rotate a key
+curl -X DELETE http://localhost:8000/auth/api-keys/<fingerprint> \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -X POST http://localhost:8000/auth/api-keys/<fingerprint>/rotate \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+New key secrets and rotation replacements are returned only once. Management
+operations derive tenant identity from the authenticated administrator, not
+from request data. Revoked keys remain visible as revoked metadata but cannot
+authenticate. Updating a quota changes the persisted limit used on subsequent
+rate-limit checks.

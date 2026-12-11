@@ -5,7 +5,7 @@ from html import escape
 from fastapi import FastAPI, Depends, Response, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 import re
 import time
@@ -80,6 +80,15 @@ class LoginRequest(BaseModel):
     username: str
     password: str
 
+class APIKeyCreateRequest(BaseModel):
+    permissions: List[str] = ["read", "predict"]
+    rate_limit_per_minute: int = Field(default=1000, ge=1, le=100000)
+
+
+class APIKeyQuotaUpdateRequest(BaseModel):
+    rate_limit_per_minute: int = Field(ge=1, le=100000)
+
+
 
 class LoginResponse(BaseModel):
     access_token: str
@@ -149,6 +158,76 @@ async def create_api_key(user: Dict = Depends(require_role("admin"))):
     """Generate a new API key for the caller's own tenant (admin only)."""
     api_key = generate_api_key(user["tenant_id"])
     return {"api_key": api_key, "tenant_id": user["tenant_id"]}
+
+
+@app.post("/auth/api-keys")
+async def create_managed_api_key(
+    request: APIKeyCreateRequest,
+    user: Dict = Depends(require_role("admin")),
+):
+    """Create a tenant-owned key with explicit permissions and requests/minute quota."""
+    allowed_permissions = {"read", "predict", "admin"}
+    if not request.permissions or len(set(request.permissions)) != len(request.permissions):
+        raise HTTPException(status_code=422, detail="permissions must be a non-empty list without duplicates")
+    if not set(request.permissions).issubset(allowed_permissions):
+        raise HTTPException(status_code=422, detail="permissions may contain only read, predict, admin")
+    api_key = generate_api_key(
+        user["tenant_id"], request.permissions,
+        rate_limit=request.rate_limit_per_minute,
+    )
+    return {
+        "api_key": api_key,
+        "tenant_id": user["tenant_id"],
+        "permissions": request.permissions,
+        "rate_limit_per_minute": request.rate_limit_per_minute,
+        "warning": "Store this key securely; it will not be shown again.",
+    }
+
+
+@app.get("/auth/api-keys")
+async def list_tenant_api_keys(user: Dict = Depends(require_role("admin"))):
+    """List key metadata for the authenticated tenant; never return key material."""
+    return {"tenant_id": user["tenant_id"], "api_keys": db.list_api_keys(user["tenant_id"])}
+
+
+@app.patch("/auth/api-keys/{fingerprint}")
+async def update_tenant_api_key_quota(
+    fingerprint: str,
+    request: APIKeyQuotaUpdateRequest,
+    user: Dict = Depends(require_role("admin")),
+):
+    """Change an active tenant key's requests-per-minute quota."""
+    if not db.update_api_key_rate_limit(
+        user["tenant_id"], fingerprint, request.rate_limit_per_minute
+    ):
+        raise HTTPException(status_code=404, detail="Active API key not found")
+    return {
+        "status": "updated",
+        "fingerprint": fingerprint,
+        "rate_limit_per_minute": request.rate_limit_per_minute,
+    }
+
+
+@app.delete("/auth/api-keys/{fingerprint}")
+async def revoke_tenant_api_key(fingerprint: str, user: Dict = Depends(require_role("admin"))):
+    """Revoke an active key belonging to the authenticated tenant."""
+    if not db.revoke_api_key(user["tenant_id"], fingerprint):
+        raise HTTPException(status_code=404, detail="Active API key not found")
+    return {"status": "revoked", "fingerprint": fingerprint}
+
+
+@app.post("/auth/api-keys/{fingerprint}/rotate")
+async def rotate_tenant_api_key(fingerprint: str, user: Dict = Depends(require_role("admin"))):
+    """Atomically revoke an active key and issue a replacement with the same quota/permissions."""
+    replacement = db.rotate_api_key(user["tenant_id"], fingerprint)
+    if replacement is None:
+        raise HTTPException(status_code=404, detail="Active API key not found")
+    return {
+        "status": "rotated",
+        "tenant_id": user["tenant_id"],
+        "api_key": replacement,
+        "warning": "Store this key securely; it will not be shown again.",
+    }
 
 
 @app.get("/auth/api-keys/usage")
