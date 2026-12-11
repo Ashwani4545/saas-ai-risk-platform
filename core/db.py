@@ -262,12 +262,12 @@ def _seed_demo_data():
         conn.execute(
             "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            ("demo-api-key-tenant1", "tenant_1", "read,predict", 1000, _now()),
+            (_hash_api_key("demo-api-key-tenant1"), "tenant_1", "read,predict", 1000, _now()),
         )
         conn.execute(
             "INSERT OR IGNORE INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            ("demo-api-key-tenant2", "tenant_2", "read,predict,admin", 5000, _now()),
+            (_hash_api_key("demo-api-key-tenant2"), "tenant_2", "read,predict,admin", 5000, _now()),
         )
 
 
@@ -318,19 +318,48 @@ def create_user(username: str, password: str, tenant_id: str, roles: List[str]) 
 
 # --- API keys ----------------------------------------------------------------
 
+def _hash_api_key(api_key: str) -> str:
+    """Return a deterministic SHA-256 lookup digest for a high-entropy API key.
+
+    API keys are generated from 256 bits of randomness, so a fast one-way hash
+    is appropriate here (unlike user passwords, which need a slow password KDF).
+    """
+    return "sha256$" + hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
 def get_api_key(api_key: str) -> Optional[Dict[str, Any]]:
+    """Look up a key by digest and transparently migrate legacy plaintext rows."""
+    digest = _hash_api_key(api_key)
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM api_keys WHERE api_key = ?", (api_key,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM api_keys WHERE api_key = ?", (digest,)
+        ).fetchone()
+        if row is None:
+            # Backward-compatible one-time migration for keys created before
+            # hashed-at-rest storage was introduced.
+            legacy = conn.execute(
+                "SELECT * FROM api_keys WHERE api_key = ?", (api_key,)
+            ).fetchone()
+            if legacy is None:
+                return None
+            conn.execute(
+                "UPDATE api_keys SET api_key = ? WHERE api_key = ?",
+                (digest, api_key),
+            )
+            row = conn.execute(
+                "SELECT * FROM api_keys WHERE api_key = ?", (digest,)
+            ).fetchone()
         return dict(row) if row else None
 
 
 def create_api_key(tenant_id: str, permissions: Optional[List[str]] = None, rate_limit: int = 1000) -> str:
+    """Create a random API key and persist only its one-way lookup digest."""
     api_key = f"rsk_{secrets.token_urlsafe(32)}"
     perms = permissions or ["read", "predict"]
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) VALUES (?, ?, ?, ?, ?)",
-            (api_key, tenant_id, ",".join(perms), rate_limit, _now()),
+            (_hash_api_key(api_key), tenant_id, ",".join(perms), rate_limit, _now()),
         )
     return api_key
 

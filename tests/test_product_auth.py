@@ -552,3 +552,49 @@ class TestProductAlertEmailDelivery:
         )
         assert own.status_code == 200
         assert other.status_code == 404
+
+
+class TestAPIKeyHashing:
+    def test_new_api_keys_are_hashed_at_rest_and_still_authenticate(self):
+        from auth.security import validate_api_key
+
+        raw_key = db.create_api_key("tenant_1")
+        with db.get_conn() as conn:
+            stored = conn.execute(
+                "SELECT api_key FROM api_keys WHERE api_key = ?",
+                (db._hash_api_key(raw_key),),
+            ).fetchone()
+
+        assert stored is not None
+        assert stored["api_key"] != raw_key
+        assert stored["api_key"].startswith("sha256$")
+        authenticated = validate_api_key(raw_key)
+        assert authenticated is not None
+        assert authenticated["tenant_id"] == "tenant_1"
+
+    def test_legacy_plaintext_api_key_is_migrated_on_first_use(self):
+        from auth.security import validate_api_key
+
+        legacy_key = "legacy-test-key-that-is-not-a-real-secret"
+        with db.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (legacy_key, "tenant_1", "read,predict", 1000, "2026-12-12T00:00:00+00:00"),
+            )
+
+        authenticated = validate_api_key(legacy_key)
+        assert authenticated is not None
+        assert authenticated["tenant_id"] == "tenant_1"
+        with db.get_conn() as conn:
+            migrated = conn.execute(
+                "SELECT api_key FROM api_keys WHERE api_key = ?",
+                (db._hash_api_key(legacy_key),),
+            ).fetchone()
+            plaintext = conn.execute(
+                "SELECT api_key FROM api_keys WHERE api_key = ?",
+                (legacy_key,),
+            ).fetchone()
+
+        assert migrated is not None
+        assert plaintext is None
