@@ -114,6 +114,10 @@ class ScanRequest(BaseModel):
     longitude: float
 
 
+class ProductAlertStatusRequest(BaseModel):
+    status: str
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "version": "1.0.0"}
@@ -359,13 +363,22 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(check_rate_lim
     product = db.get_product(request.serial)
 
     if not product or product["tenant_id"] != tenant_id:
-        # Unregistered (or wrong-tenant) serial is itself the strongest
-        # possible signal - per rag/knowledge_base/product_authenticity_policy.md
+        # Unregistered (or wrong-tenant) serials become durable tenant alerts.
+        alert = db.create_product_scan_alert(
+            tenant_id=tenant_id,
+            serial=request.serial,
+            alert_type="unregistered_serial",
+            severity="critical",
+            risk_score=1.0,
+            message="A scan used a serial that is not registered to this tenant.",
+            details={"verified": False, "reason": "unregistered_or_wrong_tenant_serial"},
+        )
         return {
             "serial": request.serial,
             "verified": False,
             "risk_score": 1.0,
             "risk_class": 1,
+            "alert": alert,
             "explanation": "This serial number is not registered to this tenant. Unrecognized or mismatched serials are treated as unverified by policy.",
             "sources": [],
         }
@@ -392,6 +405,36 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(check_rate_lim
         risk_class=prediction["risk_class"],
     )
 
+    alert = None
+    if risk_assessment["risk_class"] == 1 or risk_assessment["risk_score"] >= 0.8:
+        alert_type = (
+            "impossible_travel"
+            if risk_assessment["location_anomaly_detected"]
+            else "high_scan_risk"
+        )
+        severity = (
+            "critical"
+            if risk_assessment["location_anomaly_detected"] or risk_assessment["risk_score"] >= 0.95
+            else "high"
+        )
+        alert = db.create_product_scan_alert(
+            tenant_id=tenant_id,
+            serial=request.serial,
+            alert_type=alert_type,
+            severity=severity,
+            risk_score=risk_assessment["risk_score"],
+            message=(
+                "Consecutive scans imply physically implausible travel."
+                if alert_type == "impossible_travel"
+                else "The scan risk assessment exceeded the alert threshold."
+            ),
+            details={
+                "features": features,
+                "location_anomaly_detected": risk_assessment["location_anomaly_detected"],
+                "risk_override_applied": risk_assessment["risk_override_applied"],
+            },
+        )
+
     return {
         "serial": request.serial,
         "verified": True,
@@ -400,6 +443,7 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(check_rate_lim
         "risk_class": risk_assessment["risk_class"],
         "location_anomaly_detected": risk_assessment["location_anomaly_detected"],
         "risk_override_applied": risk_assessment["risk_override_applied"],
+        "alert": alert,
         "features": features,
         **explanation,
     }
@@ -422,6 +466,39 @@ async def get_tenant_scan_analytics(
 ):
     """Return scan activity for the authenticated tenant only."""
     return db.get_scan_analytics(user["tenant_id"], window_hours=window_hours, limit=limit)
+
+
+@app.get("/products/alerts")
+async def list_product_alerts(
+    status: Optional[str] = Query(default=None, pattern="^(open|acknowledged|resolved)$"),
+    limit: int = Query(default=50, ge=1, le=100),
+    user: Dict = Depends(check_rate_limit),
+):
+    """List persistent fraud alerts belonging to the authenticated tenant."""
+    return {
+        "alerts": db.get_product_scan_alerts(
+            user["tenant_id"], status=status, limit=limit
+        )
+    }
+
+
+@app.patch("/products/alerts/{alert_id}")
+async def update_product_alert_status(
+    alert_id: int,
+    request: ProductAlertStatusRequest,
+    user: Dict = Depends(check_rate_limit),
+):
+    """Acknowledge or resolve an alert without crossing tenant boundaries."""
+    if request.status not in {"acknowledged", "resolved"}:
+        raise HTTPException(
+            status_code=422, detail="status must be acknowledged or resolved"
+        )
+    alert = db.update_product_scan_alert_status(
+        user["tenant_id"], alert_id, request.status
+    )
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Alert not found for this tenant")
+    return {"alert": alert}
 
 
 @app.post("/models/train")
