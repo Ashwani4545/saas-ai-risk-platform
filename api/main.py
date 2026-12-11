@@ -347,7 +347,7 @@ async def record_ab_test_outcome(request: ABOutcomeRequest, user: Dict = Depends
 
 
 @app.get("/ab/stats")
-async def get_ab_stats(user: Dict = Depends(get_current_user)):
+async def get_ab_stats(user: Dict = Depends(require_api_permission("read"))):
     import pandas as pd
 
     try:
@@ -363,7 +363,7 @@ async def get_ab_stats(user: Dict = Depends(get_current_user)):
 
 
 @app.get("/predictions/recent")
-async def get_recent_predictions(user: Dict = Depends(get_current_user)):
+async def get_recent_predictions(user: Dict = Depends(require_api_permission("read"))):
     """Recent predictions for the caller's own tenant only."""
     return {"predictions": db.get_predictions_for_tenant(user["tenant_id"], limit=50)}
 
