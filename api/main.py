@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 from html import escape
 
-from fastapi import FastAPI, Depends, Response, HTTPException
+from fastapi import FastAPI, Depends, Response, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -27,7 +27,7 @@ from monitoring.metrics import (
 from mlflow_tracking.tracker import get_mlflow_tracker
 from rag.explain import explain_prediction, answer_policy_question, explain_fraud_risk
 from product_auth.qr_service import generate_serial, generate_qr_svg, verify_product_signature
-from product_auth.scan_service import compute_scan_features
+from product_auth.scan_service import compute_scan_features, apply_location_anomaly_rule
 from product_auth.fraud_model import get_fraud_model, FEATURE_COLUMNS as FRAUD_FEATURE_COLUMNS
 from core import db
 from auth.security import (
@@ -376,8 +376,13 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(check_rate_lim
 
     model = get_fraud_model()
     prediction = model.predict(feature_vector)
+    risk_assessment = apply_location_anomaly_rule(
+        prediction["risk_score"], prediction["risk_class"], features
+    )
 
-    explanation = await explain_fraud_risk(prediction["risk_class"], prediction["risk_score"], features)
+    explanation = await explain_fraud_risk(
+        risk_assessment["risk_class"], risk_assessment["risk_score"], features
+    )
 
     get_kafka_producer().send_prediction_event(
         tenant_id=tenant_id,
@@ -391,8 +396,10 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(check_rate_lim
         "serial": request.serial,
         "verified": True,
         "product_name": product["product_name"],
-        "risk_score": round(prediction["risk_score"], 4),
-        "risk_class": prediction["risk_class"],
+        "risk_score": round(risk_assessment["risk_score"], 4),
+        "risk_class": risk_assessment["risk_class"],
+        "location_anomaly_detected": risk_assessment["location_anomaly_detected"],
+        "risk_override_applied": risk_assessment["risk_override_applied"],
         "features": features,
         **explanation,
     }
@@ -405,6 +412,16 @@ async def get_product_scan_history(serial: str, user: Dict = Depends(check_rate_
     if not product or product["tenant_id"] != tenant_id:
         raise HTTPException(status_code=404, detail="Product not found for this tenant")
     return {"serial": serial, "product_name": product["product_name"], "history": db.get_scan_history(serial, tenant_id)}
+
+
+@app.get("/products/scan-analytics")
+async def get_tenant_scan_analytics(
+    window_hours: int = Query(default=24, ge=1, le=720),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: Dict = Depends(check_rate_limit),
+):
+    """Return scan activity for the authenticated tenant only."""
+    return db.get_scan_analytics(user["tenant_id"], window_hours=window_hours, limit=limit)
 
 
 @app.post("/models/train")
