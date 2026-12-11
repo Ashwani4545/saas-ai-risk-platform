@@ -25,6 +25,8 @@ def send_alert_email(recipient: str, payload: Dict[str, Any]) -> None:
     """Send one alert email using operator-managed SMTP configuration."""
     if not SMTP_HOST or not SMTP_FROM_EMAIL:
         raise RuntimeError("SMTP_HOST and SMTP_FROM_EMAIL must be configured")
+    if not SMTP_USE_TLS:
+        raise RuntimeError("SMTP_USE_TLS must be true; plaintext SMTP is not supported")
     if SMTP_PASSWORD and not SMTP_USERNAME:
         raise RuntimeError("SMTP_USERNAME is required when SMTP_PASSWORD is set")
     if SMTP_USERNAME and not SMTP_USE_TLS:
@@ -51,8 +53,7 @@ def send_alert_email(recipient: str, payload: Dict[str, Any]) -> None:
     with smtplib.SMTP(
         SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT_SECONDS
     ) as client:
-        if SMTP_USE_TLS:
-            client.starttls(context=ssl.create_default_context())
+        client.starttls(context=ssl.create_default_context())
         if SMTP_USERNAME:
             client.login(SMTP_USERNAME, SMTP_PASSWORD)
         client.send_message(message)
