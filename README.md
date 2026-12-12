@@ -928,6 +928,19 @@ The durable outbox can be processed by a separate worker. Configure SMTP at the 
 Run the worker in a separate process with `python -m notifications.worker`. Delivery completion and retry updates are guarded by the notification's tenant ID and current lease attempt, so stale or mismatched workers cannot finalize another tenant's event. It claims due events, sends email, records each delivery attempt in a tenant-scoped history endpoint, retries failures with exponential backoff (1, 2, 4, 8 minutes, then terminal failure on attempt 5), and reclaims work left in `processing` after a five-minute lease. The worker is safe to run separately from API processes. Delivery is at-least-once: a process crash after SMTP accepts a message but before the database records success can cause a duplicate on retry. Events without a tenant recipient or without SMTP configuration are retried and eventually marked failed. Never commit SMTP credentials to the repository.
 
 
+### Docker Compose deployment safety
+
+Compose binds host-published web ports to loopback by default so the API, frontend,
+Streamlit, Prometheus, Grafana, and MLflow are not exposed to the public network
+simply by starting the stack. Set `BIND_ADDRESS=0.0.0.0` only when public or
+reverse-proxy access is intentionally required, and place the stack behind a
+TLS-terminating reverse proxy and firewall.
+
+Before starting the stack, set strong, unique `POSTGRES_PASSWORD` and
+`GRAFANA_ADMIN_PASSWORD` values in the untracked `.env` file. Compose now
+fails instead of silently using known development passwords. Do not commit
+`.env` or share its contents.
+
 ### Configurable API-key quotas and shared Redis rate limiting
 
 Each API key's persisted `rate_limit` is now enforced as its own requests-per-minute quota. API keys are isolated by tenant and a non-secret fingerprint derived from the stored one-way digest; the raw key is never used as a Redis key. JWT callers retain a 300 requests/minute per-tenant-and-client-IP limit.
