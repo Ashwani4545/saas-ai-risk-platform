@@ -31,6 +31,7 @@ from product_auth.qr_service import generate_serial, generate_qr_svg, verify_pro
 from product_auth.scan_service import compute_scan_features, apply_location_anomaly_rule
 from product_auth.fraud_model import get_fraud_model, FEATURE_COLUMNS as FRAUD_FEATURE_COLUMNS
 from core import db
+from core.config import CORS_ORIGINS, CORS_ALLOW_CREDENTIALS
 from auth.security import (
     get_current_user,
     authenticate_user,
@@ -59,10 +60,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=CORS_ALLOW_CREDENTIALS,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
 
 
