@@ -105,3 +105,17 @@ if RATE_LIMIT_BACKEND not in {"memory", "redis"}:
 REDIS_URL = os.getenv("REDIS_URL", "")
 if RATE_LIMIT_BACKEND == "redis" and not REDIS_URL:
     raise RuntimeError("REDIS_URL is required when RATE_LIMIT_BACKEND=redis")
+
+# Browser origins allowed to call the API. Production must use explicit HTTPS origins.
+CORS_ORIGINS = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "*" if ENV != "production" else "").split(",") if origin.strip()]
+if not CORS_ORIGINS:
+    raise RuntimeError("CORS_ORIGINS must contain at least one allowed origin")
+CORS_ALLOW_CREDENTIALS = os.getenv("CORS_ALLOW_CREDENTIALS", "false").strip().lower() == "true"
+if "*" in CORS_ORIGINS and CORS_ALLOW_CREDENTIALS:
+    raise RuntimeError("CORS_ALLOW_CREDENTIALS cannot be true when CORS_ORIGINS contains *")
+if ENV == "production":
+    if "*" in CORS_ORIGINS:
+        raise RuntimeError("CORS_ORIGINS must list explicit origins in production; wildcard is not allowed")
+    if any(not origin.startswith("https://") for origin in CORS_ORIGINS):
+        raise RuntimeError("Production CORS_ORIGINS must contain HTTPS origins only")
+
