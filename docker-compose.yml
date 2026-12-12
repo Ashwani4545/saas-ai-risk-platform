@@ -4,7 +4,7 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
     env_file:
       - .env
     environment:
@@ -12,7 +12,7 @@ services:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
       - RATE_LIMIT_BACKEND=redis
       - REDIS_URL=redis://redis:6379/0
-      - DATABASE_URL=postgresql://risk_platform:${POSTGRES_PASSWORD:-risk_platform_dev}@postgres:5432/risk_platform
+      - DATABASE_URL=postgresql://risk_platform:${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}@postgres:5432/risk_platform
     volumes:
       - ./data:/app/data
       - ./models:/app/models
@@ -34,7 +34,7 @@ services:
     environment:
       POSTGRES_DB: risk_platform
       POSTGRES_USER: risk_platform
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-risk_platform_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -56,7 +56,7 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "5173:5173"
+      - "${BIND_ADDRESS:-127.0.0.1}:5173:5173"
     environment:
       - VITE_API_BASE=http://localhost:8000
     depends_on:
@@ -66,7 +66,7 @@ services:
     build: .
     command: streamlit run streamlit_app/app.py --server.port=8501 --server.address=0.0.0.0
     ports:
-      - "8501:8501"
+      - "${BIND_ADDRESS:-127.0.0.1}:8501:8501"
     depends_on:
       - api
     environment:
@@ -97,7 +97,7 @@ services:
   prometheus:
     image: prom/prometheus:v2.48.0
     ports:
-      - "9090:9090"
+      - "${BIND_ADDRESS:-127.0.0.1}:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml
     command:
@@ -106,16 +106,16 @@ services:
   grafana:
     image: grafana/grafana:10.2.0
     ports:
-      - "3000:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
     depends_on:
       - prometheus
 
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.9.0
     ports:
-      - "5000:5000"
+      - "${BIND_ADDRESS:-127.0.0.1}:5000:5000"
     command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow.db
     volumes:
       - ./mlruns:/mlruns
