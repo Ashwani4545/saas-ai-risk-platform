@@ -928,6 +928,16 @@ The durable outbox can be processed by a separate worker. Configure SMTP at the 
 Run the worker in a separate process with `python -m notifications.worker`. Delivery completion and retry updates are guarded by the notification's tenant ID and current lease attempt, so stale or mismatched workers cannot finalize another tenant's event. It claims due events, sends email, records each delivery attempt in a tenant-scoped history endpoint, retries failures with exponential backoff (1, 2, 4, 8 minutes, then terminal failure on attempt 5), and reclaims work left in `processing` after a five-minute lease. The worker is safe to run separately from API processes. Delivery is at-least-once: a process crash after SMTP accepts a message but before the database records success can cause a duplicate on retry. Events without a tenant recipient or without SMTP configuration are retried and eventually marked failed. Never commit SMTP credentials to the repository.
 
 
+### Browser CORS policy
+
+Configure browser access with `CORS_ORIGINS` as a comma-separated list of exact origins
+(including scheme and port), for example `https://app.example.com,https://admin.example.com`.
+Local development defaults to `*`; production requires explicit HTTPS origins and rejects
+wildcards. `CORS_ALLOW_CREDENTIALS` defaults to `false`; enable it only when browser
+cookies or other credentialed cross-origin requests are required. Credentialed CORS cannot
+be combined with a wildcard origin. The API allows only the required HTTP methods and
+`Authorization`, `Content-Type`, and `X-API-Key` request headers.
+
 ### Configurable API-key quotas and shared Redis rate limiting
 
 Each API key's persisted `rate_limit` is now enforced as its own requests-per-minute quota. API keys are isolated by tenant and a non-secret fingerprint derived from the stored one-way digest; the raw key is never used as a Redis key. JWT callers retain a 300 requests/minute per-tenant-and-client-IP limit.

@@ -81,6 +81,21 @@ class TestPredictEndpoint:
         assert not any(p["customer_id"] == 777 and p["tenant_id"] == "tenant_1" for p in other)
 
 
+class TestCORSPolicy:
+    def test_preflight_uses_configured_development_origin_policy(self):
+        response = client.options(
+            "/health",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert response.status_code == 200
+        assert response.headers.get("access-control-allow-origin") == "*"
+        assert response.headers.get("access-control-allow-credentials") != "true"
+
+
 class TestMetricsEndpoint:
     def test_metrics_endpoint(self):
         response = client.get("/metrics")
