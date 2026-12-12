@@ -12,7 +12,7 @@ services:
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
       - RATE_LIMIT_BACKEND=redis
       - REDIS_URL=redis://redis:6379/0
-      - DATABASE_URL=postgresql://risk_platform:${POSTGRES_PASSWORD:-risk_platform_dev}@postgres:5432/risk_platform
+      - DATABASE_URL=postgresql://risk_platform:${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}@postgres:5432/risk_platform
     volumes:
       - ./data:/app/data
       - ./models:/app/models
@@ -108,7 +108,7 @@ services:
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
     depends_on:
       - prometheus
 
