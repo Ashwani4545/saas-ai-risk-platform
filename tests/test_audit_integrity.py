@@ -32,6 +32,12 @@ def test_audit_integrity_detects_modified_event_content():
         conn.execute("UPDATE security_audit_events SET action = ? WHERE tenant_id = ?", ("tampered", tenant_id))
         if db._is_postgres():
             conn.execute("ALTER TABLE security_audit_events ENABLE TRIGGER security_audit_events_append_only")
+        else:
+            conn.execute(
+                """CREATE TRIGGER security_audit_events_no_update
+                   BEFORE UPDATE ON security_audit_events
+                   BEGIN SELECT RAISE(ABORT, 'security audit events are append-only'); END"""
+            )
     result = db.verify_security_audit_chain(tenant_id)
     assert result["valid"] is False
     assert result["first_invalid_event_id"] is not None
