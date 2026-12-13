@@ -26,6 +26,7 @@ def test_migrations_are_idempotent():
     conn.row_factory = sqlite3.Row
 
     run_migrations(conn)
+    conn.commit()
     run_migrations(conn)
 
     assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
@@ -38,6 +39,7 @@ def test_baseline_upgrades_legacy_sqlite_columns():
     conn.execute("CREATE TABLE api_keys (api_key TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, permissions TEXT NOT NULL, rate_limit INTEGER NOT NULL DEFAULT 1000, created_at TEXT NOT NULL)")
     conn.execute("CREATE TABLE product_scan_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, serial TEXT NOT NULL, alert_type TEXT NOT NULL, severity TEXT NOT NULL, risk_score REAL NOT NULL, message TEXT NOT NULL, details_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
     conn.execute("INSERT INTO product_scan_alerts (tenant_id, serial, alert_type, severity, risk_score, message, details_json, created_at, updated_at) VALUES ('t1', 's1', 'test', 'high', 0.8, 'legacy', '{}', 'created', 'updated')")
+    conn.commit()
 
     run_migrations(conn)
 
