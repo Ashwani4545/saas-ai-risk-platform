@@ -19,6 +19,35 @@ class TestHealthEndpoint:
         assert response.status_code == 200
         assert response.json()["status"] == "ok"
 
+    def test_liveness_endpoint_does_not_depend_on_database(self, monkeypatch):
+        import api.main as api_module
+
+        def database_unavailable():
+            raise AssertionError("liveness must not query the database")
+
+        monkeypatch.setattr(api_module.db, "check_database_health", database_unavailable)
+        response = client.get("/health/live")
+        assert response.status_code == 200
+        assert response.json()["status"] == "ok"
+
+    def test_readiness_endpoint_reports_database(self):
+        response = client.get("/health/ready")
+        assert response.status_code == 200
+        assert response.json()["status"] == "ready"
+        assert response.json()["database"]["status"] == "ok"
+
+    def test_readiness_returns_503_when_database_is_unavailable(self, monkeypatch):
+        import api.main as api_module
+
+        monkeypatch.setattr(
+            api_module.db,
+            "check_database_health",
+            lambda: {"status": "unavailable", "backend": "sqlite"},
+        )
+        response = client.get("/health/ready")
+        assert response.status_code == 503
+        assert response.json()["detail"]["status"] == "not_ready"
+
 
 class TestAuthIsRequired:
     """The old repo let X-Tenant-ID header alone stand in as identity;

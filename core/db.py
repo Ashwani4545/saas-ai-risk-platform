@@ -154,6 +154,29 @@ def init_db():
         _seed_demo_data()
 
 
+def check_database_health() -> Dict[str, Any]:
+    """Run a bounded database connectivity check without exposing credentials."""
+    backend = "postgresql" if _is_postgres() else "sqlite"
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT 1 AS healthy").fetchone()
+            if row is None or row["healthy"] != 1:
+                raise RuntimeError("database health query returned an unexpected result")
+        result: Dict[str, Any] = {"status": "ok", "backend": backend}
+        if backend == "postgresql":
+            # Pool statistics are operational metadata only; never expose DSNs.
+            stats = _get_postgres_pool().get_stats()
+            result["pool"] = {
+                "size": stats.get("pool_size", 0),
+                "available": stats.get("pool_available", 0),
+                "waiting": stats.get("requests_waiting", 0),
+            }
+        return result
+    except Exception:
+        # Keep the response safe: driver errors may contain host or connection details.
+        return {"status": "unavailable", "backend": backend}
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
