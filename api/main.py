@@ -240,9 +240,13 @@ async def logout(user: Dict = Depends(get_current_user)):
     )
     if not revoked:
         raise HTTPException(status_code=401, detail="Session is no longer active")
-    db.record_security_audit_event(
-        user["tenant_id"], user["username"], "auth.logout"
-    )
+    try:
+        db.record_security_audit_event(
+            user["tenant_id"], user["username"], "auth.logout"
+        )
+    except Exception:
+        # Revocation has already succeeded; audit availability must not undo logout.
+        logger.exception("Unable to record logout audit event")
     return {"status": "logged_out"}
 
 
