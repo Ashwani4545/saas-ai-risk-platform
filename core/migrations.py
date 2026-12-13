@@ -7,13 +7,13 @@ from datetime import datetime, timezone
 
 
 def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
-        schema_sql = """
+    schema_sql = """
             CREATE TABLE IF NOT EXISTS tenants (
                 tenant_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
-    
+
             CREATE TABLE IF NOT EXISTS users (
                 username TEXT PRIMARY KEY,
                 password_hash TEXT NOT NULL,
@@ -22,7 +22,7 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             );
-    
+
             CREATE TABLE IF NOT EXISTS api_keys (
                 api_key TEXT PRIMARY KEY,
                 tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
@@ -31,7 +31,7 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 created_at TEXT NOT NULL,
                 revoked_at TEXT
             );
-    
+
             CREATE TABLE IF NOT EXISTS api_key_usage_buckets (
                 tenant_id TEXT NOT NULL,
                 key_fingerprint TEXT NOT NULL,
@@ -41,7 +41,7 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 blocked_requests INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (tenant_id, key_fingerprint, bucket_start)
             );
-    
+
             CREATE TABLE IF NOT EXISTS security_audit_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id TEXT NOT NULL,
@@ -51,13 +51,13 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 details_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
-    
+
             CREATE INDEX IF NOT EXISTS idx_security_audit_tenant_created
                 ON security_audit_events(tenant_id, created_at DESC);
-    
+
             CREATE INDEX IF NOT EXISTS idx_api_key_usage_tenant_bucket
                 ON api_key_usage_buckets(tenant_id, bucket_start);
-    
+
             CREATE TABLE IF NOT EXISTS predictions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id TEXT NOT NULL,
@@ -67,14 +67,14 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 risk_class INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
-    
+
             CREATE TABLE IF NOT EXISTS products (
                 serial TEXT PRIMARY KEY,
                 tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
                 product_name TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
-    
+
             CREATE TABLE IF NOT EXISTS scan_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 serial TEXT NOT NULL,
@@ -83,7 +83,7 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 longitude REAL NOT NULL,
                 scanned_at TEXT NOT NULL
             );
-    
+
             CREATE TABLE IF NOT EXISTS product_scan_alerts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id TEXT NOT NULL,
@@ -99,7 +99,7 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 occurrence_count INTEGER NOT NULL DEFAULT 1,
                 last_seen_at TEXT NOT NULL
             );
-    
+
             CREATE TABLE IF NOT EXISTS product_alert_notification_settings (
                 tenant_id TEXT PRIMARY KEY,
                 enabled INTEGER NOT NULL DEFAULT 1,
@@ -107,7 +107,7 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 email_recipient TEXT,
                 updated_at TEXT NOT NULL
             );
-    
+
             CREATE TABLE IF NOT EXISTS product_alert_notification_outbox (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id TEXT NOT NULL,
@@ -124,10 +124,10 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 updated_at TEXT NOT NULL,
                 UNIQUE(tenant_id, alert_id)
             );
-    
+
             CREATE INDEX IF NOT EXISTS idx_alert_notification_outbox_tenant_status
                 ON product_alert_notification_outbox(tenant_id, status, created_at);
-    
+
             CREATE TABLE IF NOT EXISTS product_alert_notification_attempts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 notification_id INTEGER NOT NULL,
@@ -139,24 +139,19 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
                 error TEXT,
                 UNIQUE(notification_id, attempt_number)
             );
-    
+
             CREATE INDEX IF NOT EXISTS idx_alert_notification_attempts_tenant_notification
                 ON product_alert_notification_attempts(tenant_id, notification_id, attempt_number);
-    
+
             CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_status_created
                 ON product_scan_alerts(tenant_id, status, created_at);
             CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_serial
                 ON product_scan_alerts(tenant_id, serial);
-    
+
             CREATE INDEX IF NOT EXISTS idx_scan_events_serial ON scan_events(serial);
             CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_scanned_at
                 ON scan_events(tenant_id, serial, scanned_at);
             """
-        if _is_postgres():
-            schema_sql = _prepare_postgres_schema(schema_sql)
-        conn.executescript(schema_sql)
-    
-    
     if is_postgres:
         schema_sql = prepare_postgres_schema(schema_sql)
 
@@ -167,55 +162,52 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
         if statement:
             conn.execute(statement)
 
-    def _columns(table_name):
-    if _is_postgres():
-        rows = conn.execute(
-            "SELECT column_name AS name FROM information_schema.columns "
-            "WHERE table_schema = current_schema() AND table_name = ?",
-            (table_name,),
-        ).fetchall()
-    else:
-        rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
-    return {row["name"] for row in rows}
+    def columns(table_name):
+        if is_postgres:
+            rows = conn.execute(
+                "SELECT column_name AS name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?",
+                (table_name,),
+            ).fetchall()
+        else:
+            rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+        return {row["name"] for row in rows}
 
-    api_key_columns = _columns("api_keys")
+    api_key_columns = columns("api_keys")
     if "revoked_at" not in api_key_columns:
-    conn.execute("ALTER TABLE api_keys ADD COLUMN revoked_at TEXT")
+        conn.execute("ALTER TABLE api_keys ADD COLUMN revoked_at TEXT")
 
-    alert_columns = _columns("product_scan_alerts")
+    alert_columns = columns("product_scan_alerts")
     if "occurrence_count" not in alert_columns:
-    conn.execute(
-        "ALTER TABLE product_scan_alerts "
-        "ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 1"
-    )
-    if "last_seen_at" not in alert_columns:
-    conn.execute(
-        "ALTER TABLE product_scan_alerts ADD COLUMN last_seen_at TEXT"
-    )
-    conn.execute(
-        "UPDATE product_scan_alerts SET last_seen_at = updated_at "
-        "WHERE last_seen_at IS NULL"
-    )
-
-    settings_columns = _columns("product_alert_notification_settings")
-    if "email_recipient" not in settings_columns:
-    conn.execute(
-        "ALTER TABLE product_alert_notification_settings ADD COLUMN email_recipient TEXT"
-    )
-
-    outbox_columns = _columns("product_alert_notification_outbox")
-    for column, definition in {
-    "next_attempt_at": "TEXT",
-    "last_error": "TEXT",
-    "sent_at": "TEXT",
-    "processing_started_at": "TEXT",
-    }.items():
-    if column not in outbox_columns:
         conn.execute(
-            "ALTER TABLE product_alert_notification_outbox "
-            f"ADD COLUMN {column} {definition}"
+            "ALTER TABLE product_scan_alerts "
+            "ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 1"
+        )
+    if "last_seen_at" not in alert_columns:
+        conn.execute("ALTER TABLE product_scan_alerts ADD COLUMN last_seen_at TEXT")
+        conn.execute(
+            "UPDATE product_scan_alerts SET last_seen_at = updated_at "
+            "WHERE last_seen_at IS NULL"
         )
 
+    settings_columns = columns("product_alert_notification_settings")
+    if "email_recipient" not in settings_columns:
+        conn.execute(
+            "ALTER TABLE product_alert_notification_settings ADD COLUMN email_recipient TEXT"
+        )
+
+    outbox_columns = columns("product_alert_notification_outbox")
+    for column, definition in {
+        "next_attempt_at": "TEXT",
+        "last_error": "TEXT",
+        "sent_at": "TEXT",
+        "processing_started_at": "TEXT",
+    }.items():
+        if column not in outbox_columns:
+            conn.execute(
+                "ALTER TABLE product_alert_notification_outbox "
+                f"ADD COLUMN {column} {definition}"
+            )
 
 
 MIGRATIONS = [
