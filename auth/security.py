@@ -1,6 +1,7 @@
 """Authentication and security middleware."""
 import hashlib
 import time
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 
@@ -34,16 +35,22 @@ class AuthorizationError(HTTPException):
 
 
 class TokenPayload:
-    def __init__(self, sub: str, tenant_id: str, roles: list, exp: datetime):
+    def __init__(self, sub: str, tenant_id: str, roles: list, exp: datetime, jti: Optional[str] = None):
         self.sub = sub
         self.tenant_id = tenant_id
         self.roles = roles
         self.exp = exp
+        self.jti = jti
 
 
 def create_access_token(username: str, tenant_id: str, roles: list, expires_delta: timedelta = None) -> str:
     expire = datetime.now(timezone.utc) + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
-    payload = {"sub": username, "tenant_id": tenant_id, "roles": roles, "exp": expire}
+    jti = secrets.token_urlsafe(32)
+    db.create_auth_session(jti, username, tenant_id, expire.isoformat())
+    payload = {
+        "sub": username, "tenant_id": tenant_id, "roles": roles,
+        "exp": expire, "jti": jti,
+    }
     return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 
@@ -55,11 +62,19 @@ def decode_access_token(token: str) -> TokenPayload:
             tenant_id=payload.get("tenant_id"),
             roles=payload.get("roles", []),
             exp=datetime.fromtimestamp(payload.get("exp"), tz=timezone.utc),
+            jti=payload.get("jti"),
         )
     except jwt.ExpiredSignatureError:
         raise AuthenticationError("Token has expired")
     except jwt.InvalidTokenError:
         raise AuthenticationError("Invalid token")
+
+    # Tokens minted before session tracking was deployed remain valid until expiry.
+    # All newly issued tokens carry a persisted jti and are checked on every request.
+    if payload.get("jti") and not db.is_auth_session_active(
+        payload["jti"], payload.get("sub"), payload.get("tenant_id")
+    ):
+        raise AuthenticationError("Session has been revoked or is no longer active")
 
 
 def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
@@ -100,6 +115,7 @@ async def get_current_user(
             "tenant_id": token_data.tenant_id,
             "roles": token_data.roles,
             "auth_method": "jwt",
+            "session_id": token_data.jti,
         }
 
     if api_key:
