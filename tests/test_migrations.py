@@ -48,3 +48,30 @@ def test_baseline_upgrades_legacy_sqlite_columns():
     assert {"occurrence_count", "last_seen_at"} <= columns
     assert row["occurrence_count"] == 1
     assert row["last_seen_at"] == "updated"
+
+
+def test_refuses_database_with_unsupported_future_migration_version():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE schema_migrations ("
+        "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at) "
+        "VALUES (99, 'future_schema_change', '2099-01-01T00:00:00+00:00')"
+    )
+    conn.commit()
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="newer or incompatible application"):
+        run_migrations(conn)
+
+    # The guard must fail before applying baseline DDL or changing the ledger.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 99"
+    ).fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'"
+    ).fetchone() is None
