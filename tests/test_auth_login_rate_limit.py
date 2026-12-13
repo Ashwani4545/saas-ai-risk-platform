@@ -33,11 +33,13 @@ def test_login_attempts_are_counted_even_when_credentials_are_invalid(monkeypatc
     )
 
     assert response.status_code == 401
-    assert len(limiter.calls) == 1
-    key, limit, window = limiter.calls[0]
-    assert key.startswith("auth:login:ip:")
-    assert limit == 10
-    assert window == 300
+    assert len(limiter.calls) == 2
+    ip_key, ip_limit, ip_window = limiter.calls[0]
+    account_key, account_limit, account_window = limiter.calls[1]
+    assert ip_key.startswith("auth:login:ip:")
+    assert (ip_limit, ip_window) == (10, 300)
+    assert account_key.startswith("auth:login:account:")
+    assert (account_limit, account_window) == (20, 900)
 
 
 def test_login_returns_429_when_client_ip_exceeds_attempt_limit(monkeypatch):
