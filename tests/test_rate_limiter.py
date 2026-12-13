@@ -1,5 +1,6 @@
 """Unit tests for memory and Redis-backed rate limiting."""
 import pytest
+from datetime import datetime, timedelta, timezone
 
 from auth.security import RateLimiter
 
@@ -49,3 +50,20 @@ def test_invalid_limits_are_rejected():
     limiter = RateLimiter()
     with pytest.raises(ValueError):
         limiter.check_rate_limit("tenant:key", limit=0)
+
+
+
+def test_memory_limiter_periodically_removes_expired_identity_keys():
+    limiter = RateLimiter()
+    now = datetime.now(timezone.utc)
+    limiter._requests["expired-client"] = [now - timedelta(seconds=61)]
+    limiter._window_seconds["expired-client"] = 60
+    limiter._requests["active-client"] = [now - timedelta(seconds=100)]
+    limiter._window_seconds["active-client"] = 300
+    limiter._last_cleanup = 0
+
+    assert limiter.check_rate_limit("new-client", limit=2)
+
+    assert "expired-client" not in limiter._requests
+    assert "expired-client" not in limiter._window_seconds
+    assert "active-client" in limiter._requests
