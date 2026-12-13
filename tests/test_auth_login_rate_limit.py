@@ -128,3 +128,24 @@ def test_login_stops_when_account_limit_is_exceeded(monkeypatch):
     assert response.status_code == 429
     assert response.headers["retry-after"] == "900"
     assert len(limiter.calls) == 2
+
+
+
+def test_login_does_not_trust_unverified_forwarded_for_header(monkeypatch):
+    import api.main as api_module
+
+    limiter = FakeRateLimiter()
+    monkeypatch.setattr(api_module, "rate_limiter", limiter)
+    monkeypatch.setattr(api_module, "authenticate_user", lambda username, password: None)
+
+    response = client.post(
+        "/auth/login",
+        json={"username": "proxy-test", "password": "wrong-password"},
+        headers={"X-Forwarded-For": "203.0.113.77"},
+    )
+
+    assert response.status_code == 401
+    assert len(limiter.calls) == 2
+    ip_key = limiter.calls[0][0]
+    assert ip_key == "auth:login:ip:testclient"
+    assert "203.0.113.77" not in ip_key

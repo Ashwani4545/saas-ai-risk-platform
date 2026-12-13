@@ -1,5 +1,6 @@
 """Unit tests for memory and Redis-backed rate limiting."""
 import pytest
+import time
 from datetime import datetime, timedelta, timezone
 
 from auth.security import RateLimiter
@@ -60,7 +61,8 @@ def test_memory_limiter_periodically_removes_expired_identity_keys():
     limiter._window_seconds["expired-client"] = 60
     limiter._requests["active-client"] = [now - timedelta(seconds=100)]
     limiter._window_seconds["active-client"] = 300
-    limiter._last_cleanup = 0
+    # Force the periodic sweep regardless of the CI runner's system uptime.
+    limiter._last_cleanup = time.monotonic() - 61
 
     assert limiter.check_rate_limit("new-client", limit=2)
 

@@ -885,6 +885,8 @@ The following items should be addressed before deploying this platform to a prod
 - **CORS policy** — tighten the `allow_origins=["*"]` setting to the specific domains of your frontend.
 - **TLS termination** — place an HTTPS-terminating reverse proxy (nginx, Caddy, or a cloud load balancer) in front of the API and Streamlit services.
 
+- **Trusted reverse proxies** — Uvicorn uses `FORWARDED_ALLOW_IPS` to decide which immediate peer addresses may supply `X-Forwarded-For` and related proxy headers. The Docker Compose default is `127.0.0.1`, which does not trust arbitrary containers or internet clients. If the API is reached through a reverse proxy, set `FORWARDED_ALLOW_IPS` in the untracked `.env` to the proxy's exact source IP address(es) or narrowly scoped CIDR(s), separated by commas. Trust only the proxy that connects directly to Uvicorn; ensure it overwrites incoming forwarded headers rather than passing client-supplied values through. Never set this to `*` or a broad client-facing network. If the proxy's source address is dynamic, assign it a stable address or use a narrowly scoped private subnet dedicated to that proxy.
+
 
 ### Persistent Product Fraud Alerts
 
