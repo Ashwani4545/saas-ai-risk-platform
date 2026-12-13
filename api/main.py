@@ -2,7 +2,7 @@
 from contextlib import asynccontextmanager
 from html import escape
 
-from fastapi import FastAPI, Depends, Response, HTTPException, Query
+from fastapi import FastAPI, Depends, Response, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -40,6 +40,7 @@ from auth.security import (
     generate_api_key,
     require_role,
     require_permission_and_rate_limit,
+    rate_limiter,
 )
 
 @asynccontextmanager
@@ -177,7 +178,28 @@ def metrics():
 
 
 @app.post("/auth/login", response_model=LoginResponse)
-async def login(request: LoginRequest):
+async def login(request: LoginRequest, http_request: Request):
+    """Authenticate with a per-client-IP attempt limit to slow password guessing."""
+    client_host = http_request.client.host if http_request.client else "unknown"
+    try:
+        allowed = rate_limiter.check_rate_limit(
+            f"auth:login:ip:{client_host}", limit=10, window_seconds=300
+        )
+    except Exception as exc:
+        if rate_limiter.backend == "redis":
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication rate limiting service unavailable",
+                headers={"Retry-After": "5"},
+            ) from exc
+        raise
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many login attempts. Try again later.",
+            headers={"Retry-After": "300"},
+        )
+
     user = authenticate_user(request.username, request.password)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
