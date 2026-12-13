@@ -14,8 +14,10 @@ def _import_config_with_cors(origins, credentials="false"):
         "CORS_ORIGINS": origins,
         "CORS_ALLOW_CREDENTIALS": credentials,
     })
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return subprocess.run(
         [sys.executable, "-c", "import core.config"],
+        cwd=repo_root,
         env=env,
         capture_output=True,
         text=True,
