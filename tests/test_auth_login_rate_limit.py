@@ -149,3 +149,95 @@ def test_login_does_not_trust_unverified_forwarded_for_header(monkeypatch):
     ip_key = limiter.calls[0][0]
     assert ip_key == "auth:login:ip:testclient"
     assert "203.0.113.77" not in ip_key
+
+
+
+def test_known_user_failed_login_is_audited_without_credentials(monkeypatch):
+    import api.main as api_module
+
+    events = []
+    monkeypatch.setattr(api_module, "authenticate_user", lambda username, password: None)
+    monkeypatch.setattr(api_module.db, "get_user", lambda username: {"tenant_id": "tenant_1"})
+    monkeypatch.setattr(
+        api_module.db,
+        "record_security_audit_event",
+        lambda tenant_id, actor, action, target_fingerprint=None, details=None:
+            events.append((tenant_id, actor, action, details)),
+    )
+
+    response = client.post(
+        "/auth/login",
+        json={"username": "known-user", "password": "very-secret-password"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid credentials"
+    assert events == [("tenant_1", "known-user", "auth.login.failure",
+                       {"reason": "invalid_credentials"})]
+    assert "very-secret-password" not in str(events)
+
+
+def test_unknown_user_failed_login_has_same_response_and_no_tenant_audit(monkeypatch):
+    import api.main as api_module
+
+    events = []
+    monkeypatch.setattr(api_module, "authenticate_user", lambda username, password: None)
+    monkeypatch.setattr(api_module.db, "get_user", lambda username: None)
+    monkeypatch.setattr(
+        api_module.db, "record_security_audit_event",
+        lambda *args, **kwargs: events.append((args, kwargs)),
+    )
+
+    response = client.post(
+        "/auth/login",
+        json={"username": "unknown-user", "password": "very-secret-password"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid credentials"
+    assert events == []
+
+
+def test_failed_login_remains_401_when_audit_storage_fails(monkeypatch):
+    import api.main as api_module
+
+    monkeypatch.setattr(api_module, "authenticate_user", lambda username, password: None)
+    monkeypatch.setattr(api_module.db, "get_user", lambda username: {"tenant_id": "tenant_1"})
+
+    def audit_unavailable(*args, **kwargs):
+        raise RuntimeError("audit database unavailable")
+
+    monkeypatch.setattr(api_module.db, "record_security_audit_event", audit_unavailable)
+    response = client.post(
+        "/auth/login",
+        json={"username": "known-user", "password": "very-secret-password"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid credentials"
+
+
+def test_successful_login_audits_session_creation_without_token_material(monkeypatch):
+    import api.main as api_module
+
+    events = []
+    monkeypatch.setattr(
+        api_module, "authenticate_user",
+        lambda username, password: {"tenant_id": "tenant_1", "roles": ["user"]},
+    )
+    monkeypatch.setattr(
+        api_module.db, "record_security_audit_event",
+        lambda tenant_id, actor, action, target_fingerprint=None, details=None:
+            events.append((tenant_id, actor, action, details)),
+    )
+
+    response = client.post(
+        "/auth/login",
+        json={"username": "login-user", "password": "correct-password"},
+    )
+
+    assert response.status_code == 200
+    assert [event[2] for event in events] == [
+        "auth.login.success", "auth.session.created"
+    ]
+    assert response.json()["access_token"] not in str(events)
