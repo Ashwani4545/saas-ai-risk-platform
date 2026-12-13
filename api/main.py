@@ -32,7 +32,7 @@ from product_auth.qr_service import generate_serial, generate_qr_svg, verify_pro
 from product_auth.scan_service import compute_scan_features, apply_location_anomaly_rule
 from product_auth.fraud_model import get_fraud_model, FEATURE_COLUMNS as FRAUD_FEATURE_COLUMNS
 from core import db
-from core.config import CORS_ORIGINS, CORS_ALLOW_CREDENTIALS
+from core.config import CORS_ORIGINS, CORS_ALLOW_CREDENTIALS, ENV
 from auth.security import (
     get_current_user,
     authenticate_user,
@@ -66,6 +66,22 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-API-Key"],
 )
+
+
+@app.middleware("http")
+async def add_security_response_headers(request, call_next):
+    """Attach baseline browser security headers to every API response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+    if ENV == "production":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 class PredictRequest(BaseModel):
