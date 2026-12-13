@@ -57,13 +57,6 @@ def create_access_token(username: str, tenant_id: str, roles: list, expires_delt
 def decode_access_token(token: str) -> TokenPayload:
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
-        return TokenPayload(
-            sub=payload.get("sub"),
-            tenant_id=payload.get("tenant_id"),
-            roles=payload.get("roles", []),
-            exp=datetime.fromtimestamp(payload.get("exp"), tz=timezone.utc),
-            jti=payload.get("jti"),
-        )
     except jwt.ExpiredSignatureError:
         raise AuthenticationError("Token has expired")
     except jwt.InvalidTokenError:
@@ -71,10 +64,28 @@ def decode_access_token(token: str) -> TokenPayload:
 
     # Tokens minted before session tracking was deployed remain valid until expiry.
     # All newly issued tokens carry a persisted jti and are checked on every request.
-    if payload.get("jti") and not db.is_auth_session_active(
-        payload["jti"], payload.get("sub"), payload.get("tenant_id")
-    ):
-        raise AuthenticationError("Session has been revoked or is no longer active")
+    if payload.get("jti"):
+        try:
+            active = db.is_auth_session_active(
+                payload["jti"], payload.get("sub"), payload.get("tenant_id")
+            )
+        except Exception as exc:
+            # Session state is authoritative; never accept a token when it cannot be checked.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication session store unavailable",
+                headers={"Retry-After": "5"},
+            ) from exc
+        if not active:
+            raise AuthenticationError("Session has been revoked or is no longer active")
+
+    return TokenPayload(
+        sub=payload.get("sub"),
+        tenant_id=payload.get("tenant_id"),
+        roles=payload.get("roles", []),
+        exp=datetime.fromtimestamp(payload.get("exp"), tz=timezone.utc),
+        jti=payload.get("jti"),
+    )
 
 
 def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
