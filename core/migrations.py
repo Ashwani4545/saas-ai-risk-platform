@@ -5,6 +5,8 @@ migration ledger existed. New schema changes must be added as later versions.
 """
 from datetime import datetime, timezone
 
+from core.audit import calculate_audit_event_hash
+
 
 def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
     schema_sql = """
@@ -230,9 +232,68 @@ def _apply_auth_sessions(conn, is_postgres, prepare_postgres_schema):
     )
 
 
+def _apply_audit_event_integrity(conn, is_postgres, prepare_postgres_schema):
+    """Backfill a per-tenant hash chain and make audit rows append-only."""
+    if is_postgres:
+        conn.execute("ALTER TABLE security_audit_events ADD COLUMN IF NOT EXISTS previous_hash TEXT")
+        conn.execute("ALTER TABLE security_audit_events ADD COLUMN IF NOT EXISTS event_hash TEXT")
+    else:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(security_audit_events)").fetchall()}
+        if "previous_hash" not in columns:
+            conn.execute("ALTER TABLE security_audit_events ADD COLUMN previous_hash TEXT")
+        if "event_hash" not in columns:
+            conn.execute("ALTER TABLE security_audit_events ADD COLUMN event_hash TEXT")
+
+    rows = conn.execute(
+        """SELECT id, tenant_id, actor, action, target_fingerprint, details_json, created_at
+           FROM security_audit_events ORDER BY tenant_id ASC, id ASC"""
+    ).fetchall()
+    previous_by_tenant = {}
+    for row in rows:
+        item = dict(row)
+        previous_hash = previous_by_tenant.get(item["tenant_id"])
+        event_hash = calculate_audit_event_hash(
+            item["tenant_id"], item["actor"], item["action"], item["target_fingerprint"],
+            item["details_json"], item["created_at"], previous_hash,
+        )
+        conn.execute(
+            "UPDATE security_audit_events SET previous_hash = ?, event_hash = ? WHERE id = ?",
+            (previous_hash, event_hash, item["id"]),
+        )
+        previous_by_tenant[item["tenant_id"]] = event_hash
+
+    if is_postgres:
+        conn.execute(
+            """CREATE OR REPLACE FUNCTION reject_security_audit_event_mutation()
+               RETURNS trigger LANGUAGE plpgsql AS $
+               BEGIN
+                   RAISE EXCEPTION 'security audit events are append-only';
+               END;
+               $"""
+        )
+        conn.execute("DROP TRIGGER IF EXISTS security_audit_events_append_only ON security_audit_events")
+        conn.execute(
+            """CREATE TRIGGER security_audit_events_append_only
+               BEFORE UPDATE OR DELETE ON security_audit_events
+               FOR EACH ROW EXECUTE FUNCTION reject_security_audit_event_mutation()"""
+        )
+    else:
+        conn.execute(
+            """CREATE TRIGGER IF NOT EXISTS security_audit_events_no_update
+               BEFORE UPDATE ON security_audit_events
+               BEGIN SELECT RAISE(ABORT, 'security audit events are append-only'); END"""
+        )
+        conn.execute(
+            """CREATE TRIGGER IF NOT EXISTS security_audit_events_no_delete
+               BEFORE DELETE ON security_audit_events
+               BEGIN SELECT RAISE(ABORT, 'security audit events are append-only'); END"""
+        )
+
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
     (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
+    (3, "tamper_evident_append_only_audit_events", _apply_audit_event_integrity),
 ]
 
 

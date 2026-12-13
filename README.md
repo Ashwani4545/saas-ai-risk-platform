@@ -989,6 +989,15 @@ curl "http://localhost:8000/auth/audit-events?limit=50&offset=0" \\
 
 The endpoint returns newest events first, with a maximum page size of 200. Audit rows are tenant-filtered in the database query.
 
+Each event is linked to the preceding event for the same tenant with a SHA-256 hash. The database migration backfills existing events, and database triggers reject updates and deletes. Verify the retained chain with:
+
+```bash
+curl "http://localhost:8000/auth/audit-events/integrity" \\
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+A valid result confirms the stored event contents and links match the chain currently in the database; it is not proof against a privileged database operator who can alter schema/triggers or replace the entire database. Retain audit data indefinitely by default. Do not apply routine row-level TTL deletion: export encrypted, access-controlled backups to durable off-host storage and define an approved archival/legal retention schedule before any controlled purge. Keep backup integrity checks and restore drills separate from this in-database chain check.
+
 ### API key management and quota controls (admin only)
 
 Administrators can create keys with a custom requests-per-minute quota, inspect

@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from core.config import DATABASE_PATH, DATABASE_URL, SEED_DEMO_DATA, PRODUCT_ALERT_DEDUP_WINDOW_MINUTES
 from core.tenancy import validate_tenant_id
+from core.audit import calculate_audit_event_hash
 
 _lock = threading.Lock()
 
@@ -1210,13 +1211,11 @@ def get_api_key_usage_analytics(
 # --- Tenant security audit trail --------------------------------------------
 
 def record_security_audit_event(
-    tenant_id: str,
-    actor: str,
-    action: str,
+    tenant_id: str, actor: str, action: str,
     target_fingerprint: Optional[str] = None,
     details: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Persist security metadata only; never pass raw credentials or tokens."""
+    """Append security metadata to the tenant's tamper-evident audit chain."""
     tenant_id = validate_tenant_id(tenant_id)
     if not actor or len(actor) > 128 or not action or len(action) > 64:
         raise ValueError("actor and action are required and must be bounded")
@@ -1228,13 +1227,30 @@ def record_security_audit_event(
     safe_details = details or {}
     if not isinstance(safe_details, dict):
         raise ValueError("details must be an object")
+    details_json = json.dumps(safe_details, sort_keys=True, separators=(",", ":"))
+    created_at = _now()
     with get_conn() as conn:
+        if _is_postgres():
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (tenant_id,)
+            )
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+        previous = conn.execute(
+            "SELECT event_hash FROM security_audit_events WHERE tenant_id = ? ORDER BY id DESC LIMIT 1",
+            (tenant_id,),
+        ).fetchone()
+        previous_hash = previous["event_hash"] if previous else None
+        event_hash = calculate_audit_event_hash(
+            tenant_id, actor, action, target_fingerprint, details_json, created_at, previous_hash
+        )
         conn.execute(
             """INSERT INTO security_audit_events
-               (tenant_id, actor, action, target_fingerprint, details_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (tenant_id, actor, action, target_fingerprint,
-             json.dumps(safe_details, sort_keys=True), _now()),
+               (tenant_id, actor, action, target_fingerprint, details_json,
+                created_at, previous_hash, event_hash)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (tenant_id, actor, action, target_fingerprint, details_json,
+             created_at, previous_hash, event_hash),
         )
 
 
@@ -1248,7 +1264,7 @@ def get_security_audit_events(
     with get_conn() as conn:
         rows = conn.execute(
             """SELECT id, tenant_id, actor, action, target_fingerprint,
-                      details_json, created_at
+                      details_json, created_at, previous_hash, event_hash
                FROM security_audit_events
                WHERE tenant_id = ?
                ORDER BY id DESC LIMIT ? OFFSET ?""",
@@ -1260,3 +1276,31 @@ def get_security_audit_events(
         item["details"] = json.loads(item.pop("details_json"))
         events.append(item)
     return events
+
+
+def verify_security_audit_chain(tenant_id: str) -> Dict[str, Any]:
+    """Verify every retained event and link for one tenant, oldest first."""
+    tenant_id = validate_tenant_id(tenant_id)
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id, tenant_id, actor, action, target_fingerprint,
+                      details_json, created_at, previous_hash, event_hash
+               FROM security_audit_events WHERE tenant_id = ? ORDER BY id ASC""",
+            (tenant_id,),
+        ).fetchall()
+    expected_previous = None
+    head_hash = None
+    for row in rows:
+        item = dict(row)
+        expected_hash = calculate_audit_event_hash(
+            item["tenant_id"], item["actor"], item["action"],
+            item["target_fingerprint"], item["details_json"],
+            item["created_at"], expected_previous,
+        )
+        if item["previous_hash"] != expected_previous or item["event_hash"] != expected_hash:
+            return {"valid": False, "checked_events": len(rows),
+                    "first_invalid_event_id": item["id"], "head_hash": head_hash}
+        expected_previous = item["event_hash"]
+        head_hash = item["event_hash"]
+    return {"valid": True, "checked_events": len(rows),
+            "first_invalid_event_id": None, "head_hash": head_hash}
