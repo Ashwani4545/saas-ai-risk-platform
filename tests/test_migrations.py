@@ -1,0 +1,48 @@
+"""Tests for the versioned schema migration runner."""
+import sqlite3
+
+from core.migrations import run_migrations
+
+
+def test_baseline_migration_creates_schema_and_records_version():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+
+    run_migrations(conn)
+    versions = conn.execute(
+        "SELECT version, name FROM schema_migrations ORDER BY version"
+    ).fetchall()
+
+    assert [(row["version"], row["name"]) for row in versions] == [
+        (1, "baseline_schema_and_legacy_column_upgrades")
+    ]
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'"
+    ).fetchone() is not None
+
+
+def test_migrations_are_idempotent():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+
+    run_migrations(conn)
+    run_migrations(conn)
+
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
+
+
+def test_baseline_upgrades_legacy_sqlite_columns():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE tenants (tenant_id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL)")
+    conn.execute("CREATE TABLE api_keys (api_key TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, permissions TEXT NOT NULL, rate_limit INTEGER NOT NULL DEFAULT 1000, created_at TEXT NOT NULL)")
+    conn.execute("CREATE TABLE product_scan_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, serial TEXT NOT NULL, alert_type TEXT NOT NULL, severity TEXT NOT NULL, risk_score REAL NOT NULL, message TEXT NOT NULL, details_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO product_scan_alerts (tenant_id, serial, alert_type, severity, risk_score, message, details_json, created_at, updated_at) VALUES ('t1', 's1', 'test', 'high', 0.8, 'legacy', '{}', 'created', 'updated')")
+
+    run_migrations(conn)
+
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(product_scan_alerts)")}
+    row = conn.execute("SELECT occurrence_count, last_seen_at FROM product_scan_alerts").fetchone()
+    assert {"occurrence_count", "last_seen_at"} <= columns
+    assert row["occurrence_count"] == 1
+    assert row["last_seen_at"] == "updated"
