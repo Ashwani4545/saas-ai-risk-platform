@@ -1,0 +1,252 @@
+"""Versioned, transactional database schema migrations.
+
+Migration 1 is an idempotent baseline for databases created before this
+migration ledger existed. New schema changes must be added as later versions.
+"""
+from datetime import datetime, timezone
+
+
+def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
+        schema_sql = """
+            CREATE TABLE IF NOT EXISTS tenants (
+                tenant_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+    
+            CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+                roles TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+    
+            CREATE TABLE IF NOT EXISTS api_keys (
+                api_key TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+                permissions TEXT NOT NULL,
+                rate_limit INTEGER NOT NULL DEFAULT 1000,
+                created_at TEXT NOT NULL,
+                revoked_at TEXT
+            );
+    
+            CREATE TABLE IF NOT EXISTS api_key_usage_buckets (
+                tenant_id TEXT NOT NULL,
+                key_fingerprint TEXT NOT NULL,
+                bucket_start TEXT NOT NULL,
+                requests INTEGER NOT NULL DEFAULT 0,
+                allowed_requests INTEGER NOT NULL DEFAULT 0,
+                blocked_requests INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tenant_id, key_fingerprint, bucket_start)
+            );
+    
+            CREATE TABLE IF NOT EXISTS security_audit_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target_fingerprint TEXT,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+    
+            CREATE INDEX IF NOT EXISTS idx_security_audit_tenant_created
+                ON security_audit_events(tenant_id, created_at DESC);
+    
+            CREATE INDEX IF NOT EXISTS idx_api_key_usage_tenant_bucket
+                ON api_key_usage_buckets(tenant_id, bucket_start);
+    
+            CREATE TABLE IF NOT EXISTS predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                customer_id INTEGER NOT NULL,
+                model_version TEXT NOT NULL,
+                risk_score REAL NOT NULL,
+                risk_class INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+    
+            CREATE TABLE IF NOT EXISTS products (
+                serial TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+                product_name TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+    
+            CREATE TABLE IF NOT EXISTS scan_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                serial TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                scanned_at TEXT NOT NULL
+            );
+    
+            CREATE TABLE IF NOT EXISTS product_scan_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                serial TEXT NOT NULL,
+                alert_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                risk_score REAL NOT NULL,
+                message TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                occurrence_count INTEGER NOT NULL DEFAULT 1,
+                last_seen_at TEXT NOT NULL
+            );
+    
+            CREATE TABLE IF NOT EXISTS product_alert_notification_settings (
+                tenant_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                min_severity TEXT NOT NULL DEFAULT 'high',
+                email_recipient TEXT,
+                updated_at TEXT NOT NULL
+            );
+    
+            CREATE TABLE IF NOT EXISTS product_alert_notification_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id TEXT NOT NULL,
+                alert_id INTEGER NOT NULL,
+                severity TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT,
+                last_error TEXT,
+                sent_at TEXT,
+                processing_started_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(tenant_id, alert_id)
+            );
+    
+            CREATE INDEX IF NOT EXISTS idx_alert_notification_outbox_tenant_status
+                ON product_alert_notification_outbox(tenant_id, status, created_at);
+    
+            CREATE TABLE IF NOT EXISTS product_alert_notification_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                notification_id INTEGER NOT NULL,
+                tenant_id TEXT NOT NULL,
+                attempt_number INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'processing',
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                error TEXT,
+                UNIQUE(notification_id, attempt_number)
+            );
+    
+            CREATE INDEX IF NOT EXISTS idx_alert_notification_attempts_tenant_notification
+                ON product_alert_notification_attempts(tenant_id, notification_id, attempt_number);
+    
+            CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_status_created
+                ON product_scan_alerts(tenant_id, status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_product_alerts_tenant_serial
+                ON product_scan_alerts(tenant_id, serial);
+    
+            CREATE INDEX IF NOT EXISTS idx_scan_events_serial ON scan_events(serial);
+            CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_scanned_at
+                ON scan_events(tenant_id, serial, scanned_at);
+            """
+        if _is_postgres():
+            schema_sql = _prepare_postgres_schema(schema_sql)
+        conn.executescript(schema_sql)
+    
+    
+    if is_postgres:
+        schema_sql = prepare_postgres_schema(schema_sql)
+
+    # Execute statements individually so SQLite does not implicitly commit
+    # the surrounding migration transaction (unlike sqlite3.executescript).
+    for statement in schema_sql.split(";"):
+        statement = statement.strip()
+        if statement:
+            conn.execute(statement)
+
+    def _columns(table_name):
+    if _is_postgres():
+        rows = conn.execute(
+            "SELECT column_name AS name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = ?",
+            (table_name,),
+        ).fetchall()
+    else:
+        rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {row["name"] for row in rows}
+
+    api_key_columns = _columns("api_keys")
+    if "revoked_at" not in api_key_columns:
+    conn.execute("ALTER TABLE api_keys ADD COLUMN revoked_at TEXT")
+
+    alert_columns = _columns("product_scan_alerts")
+    if "occurrence_count" not in alert_columns:
+    conn.execute(
+        "ALTER TABLE product_scan_alerts "
+        "ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 1"
+    )
+    if "last_seen_at" not in alert_columns:
+    conn.execute(
+        "ALTER TABLE product_scan_alerts ADD COLUMN last_seen_at TEXT"
+    )
+    conn.execute(
+        "UPDATE product_scan_alerts SET last_seen_at = updated_at "
+        "WHERE last_seen_at IS NULL"
+    )
+
+    settings_columns = _columns("product_alert_notification_settings")
+    if "email_recipient" not in settings_columns:
+    conn.execute(
+        "ALTER TABLE product_alert_notification_settings ADD COLUMN email_recipient TEXT"
+    )
+
+    outbox_columns = _columns("product_alert_notification_outbox")
+    for column, definition in {
+    "next_attempt_at": "TEXT",
+    "last_error": "TEXT",
+    "sent_at": "TEXT",
+    "processing_started_at": "TEXT",
+    }.items():
+    if column not in outbox_columns:
+        conn.execute(
+            "ALTER TABLE product_alert_notification_outbox "
+            f"ADD COLUMN {column} {definition}"
+        )
+
+
+
+MIGRATIONS = [
+    (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
+]
+
+
+def run_migrations(conn, is_postgres=False, prepare_postgres_schema=lambda sql: sql):
+    """Apply each unapplied migration exactly once, in ascending version order."""
+    if is_postgres:
+        conn.execute("SELECT pg_advisory_xact_lock(7349216501)")
+    else:
+        # Serialize startup migrations across SQLite processes.
+        conn.execute("BEGIN IMMEDIATE")
+
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )"""
+    )
+    applied = {
+        row["version"]
+        for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+    }
+    for version, name, migration in MIGRATIONS:
+        if version in applied:
+            continue
+        migration(conn, is_postgres, prepare_postgres_schema)
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+            (version, name, datetime.now(timezone.utc).isoformat()),
+        )
