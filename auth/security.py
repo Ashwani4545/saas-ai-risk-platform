@@ -218,6 +218,7 @@ class RateLimiter:
         if monotonic_now - self._last_cleanup >= 60:
             self._cleanup_expired_memory_keys(now)
             self._last_cleanup = monotonic_now
+            self._window_seconds[key] = window_seconds
             bucket = self._requests.setdefault(key, [])
 
         if len(bucket) >= limit:
