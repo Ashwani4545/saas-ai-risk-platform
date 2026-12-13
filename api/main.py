@@ -281,6 +281,64 @@ async def logout(user: Dict = Depends(get_current_user)):
     return {"status": "logged_out"}
 
 
+
+@app.get("/auth/sessions")
+async def list_auth_sessions(user: Dict = Depends(get_current_user)):
+    """List active sessions belonging only to the authenticated JWT user."""
+    if user.get("auth_method") != "jwt":
+        raise HTTPException(status_code=400, detail="Session management requires a bearer token")
+    sessions = db.list_auth_sessions(user["username"], user["tenant_id"])
+    return {"sessions": [
+        {**session, "is_current": session["session_id"] == user.get("session_id")}
+        for session in sessions
+    ]}
+
+
+@app.delete("/auth/sessions/{session_id}")
+async def revoke_auth_session_by_id(session_id: str, user: Dict = Depends(get_current_user)):
+    """Revoke one session only when it belongs to the authenticated user and tenant."""
+    if user.get("auth_method") != "jwt":
+        raise HTTPException(status_code=400, detail="Session management requires a bearer token")
+    if not db.revoke_auth_session(session_id, user["username"], user["tenant_id"]):
+        raise HTTPException(status_code=404, detail="Active session not found")
+    try:
+        db.record_security_audit_event(user["tenant_id"], user["username"], "auth.session.revoked")
+    except Exception:
+        logger.exception("Unable to record session-revocation audit event")
+    return {"status": "revoked"}
+
+
+@app.post("/auth/sessions/revoke-others")
+async def revoke_other_auth_sessions(user: Dict = Depends(get_current_user)):
+    """Revoke every other active session while preserving the caller's current session."""
+    if user.get("auth_method") != "jwt" or not user.get("session_id"):
+        raise HTTPException(status_code=400, detail="Session management requires a session-tracked bearer token")
+    count = db.revoke_auth_sessions(user["username"], user["tenant_id"], except_jti=user["session_id"])
+    try:
+        db.record_security_audit_event(
+            user["tenant_id"], user["username"], "auth.sessions.others_revoked",
+            details={"revoked_count": count},
+        )
+    except Exception:
+        logger.exception("Unable to record revoke-others audit event")
+    return {"status": "revoked", "revoked_count": count}
+
+
+@app.post("/auth/sessions/revoke-all")
+async def revoke_all_auth_sessions(user: Dict = Depends(get_current_user)):
+    """Revoke all active sessions, including this bearer token."""
+    if user.get("auth_method") != "jwt":
+        raise HTTPException(status_code=400, detail="Session management requires a bearer token")
+    count = db.revoke_auth_sessions(user["username"], user["tenant_id"])
+    try:
+        db.record_security_audit_event(
+            user["tenant_id"], user["username"], "auth.sessions.all_revoked",
+            details={"revoked_count": count},
+        )
+    except Exception:
+        logger.exception("Unable to record revoke-all audit event")
+    return {"status": "revoked", "revoked_count": count}
+
 @app.post("/auth/api-key")
 async def create_api_key(user: Dict = Depends(require_role("admin"))):
     """Generate a new API key for the caller's own tenant (admin only)."""
