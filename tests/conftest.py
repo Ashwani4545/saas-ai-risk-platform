@@ -49,3 +49,20 @@ def _test_workspace(tmp_path_factory):
     train_and_save_fraud_model(fraud_df)
 
     yield workspace
+
+
+@pytest.fixture(autouse=True)
+def _reset_login_rate_limit_state():
+    """Keep login-attempt state isolated between tests sharing TestClient's IP.
+
+    Production rate limiting remains shared across requests; this only clears
+    the in-memory test backend's login namespace at test boundaries.
+    """
+    from auth.security import rate_limiter
+
+    if rate_limiter.backend == "memory":
+        for key in list(rate_limiter._requests):
+            if key.startswith("auth:login:ip:"):
+                rate_limiter._requests.pop(key, None)
+                rate_limiter._window_seconds.pop(key, None)
+    yield
