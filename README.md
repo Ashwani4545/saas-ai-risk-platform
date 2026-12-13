@@ -1036,3 +1036,40 @@ Supported scopes are:
 - `admin`: administrative access, including key management and model training; this scope also satisfies read, predict and write checks.
 
 New managed keys default to the least-privilege `read,predict` scopes. Add `write` only when the integration needs to modify tenant data. JWT users continue to use their assigned roles: the built-in `user` role receives read-only access, while the existing administrator role bypasses individual scope checks. A request missing the required scope receives HTTP 403; unauthorized requests are rejected before consuming the API-key rate-limit quota.
+
+
+## PostgreSQL Backup and Restore
+
+Use the scripts in `scripts/` with PostgreSQL client tools (`pg_dump`, `pg_restore`, and `sha256sum`). They operate only on PostgreSQL configured through `DATABASE_URL`; they do not back up SQLite databases.
+
+### Create a backup
+
+```bash
+export DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE'
+export BACKUP_DIR='./backups'
+bash scripts/backup_postgres.sh
+```
+
+The script writes a PostgreSQL custom-format archive and adjacent SHA-256 file. It uses restrictive file permissions, writes temporary files first, validates the archive with `pg_restore --list`, and only then publishes the completed backup. Store backups off-host (preferably encrypted and access-controlled) and define retention according to your recovery objectives.
+
+### Restore a backup (destructive)
+
+Restore replaces matching database objects in the target database. First restore into an isolated, empty recovery database and verify the application before considering production recovery.
+
+```bash
+export DATABASE_URL='postgresql://USER:PASSWORD@RECOVERY_HOST:5432/RECOVERY_DATABASE'
+export BACKUP_FILE='./backups/risk-platform-YYYYMMDDTHHMMSSZ.dump'
+export RESTORE_CONFIRM='YES_I_UNDERSTAND_THIS_REPLACES_DATABASE_OBJECTS'
+bash scripts/restore_postgres.sh
+```
+
+When an adjacent `.sha256` file exists, the restore script verifies it before running. It also validates archive readability before modifying the target. The restore uses `--clean --if-exists`; choose the target carefully. A missing checksum triggers a warning, not an integrity guarantee.
+
+### Operational requirements
+
+- Do not commit backups, database URLs, passwords, or credentials to Git.
+- Use a dedicated least-privilege backup role where practical and secure credentials with `.pgpass` or your secret manager.
+- Copy completed archives and checksums to independent, access-controlled storage; a local backup is not disaster recovery.
+- Schedule backups externally (cron, Kubernetes CronJob, or your managed platform) and monitor failures and backup age.
+- Periodically restore into a disposable PostgreSQL instance and run application, migration, and tenant-isolation checks. Creating an archive alone does not prove recoverability.
+- These scripts do not configure encryption, cloud upload, retention deletion, or a backup schedule; provide those controls in the deployment environment.
