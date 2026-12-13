@@ -226,6 +226,26 @@ async def login(request: LoginRequest, http_request: Request):
     return LoginResponse(access_token=token)
 
 
+@app.post("/auth/logout")
+async def logout(user: Dict = Depends(get_current_user)):
+    """Revoke the current persisted JWT session; API keys cannot use this endpoint."""
+    session_id = user.get("session_id")
+    if not session_id or user.get("auth_method") != "jwt":
+        raise HTTPException(
+            status_code=400,
+            detail="Logout requires a session-tracked bearer token",
+        )
+    revoked = db.revoke_auth_session(
+        session_id, user["username"], user["tenant_id"]
+    )
+    if not revoked:
+        raise HTTPException(status_code=401, detail="Session is no longer active")
+    db.record_security_audit_event(
+        user["tenant_id"], user["username"], "auth.logout"
+    )
+    return {"status": "logged_out"}
+
+
 @app.post("/auth/api-key")
 async def create_api_key(user: Dict = Depends(require_role("admin"))):
     """Generate a new API key for the caller's own tenant (admin only)."""
