@@ -14,10 +14,14 @@ def test_baseline_migration_creates_schema_and_records_version():
     ).fetchall()
 
     assert [(row["version"], row["name"]) for row in versions] == [
-        (1, "baseline_schema_and_legacy_column_upgrades")
+        (1, "baseline_schema_and_legacy_column_upgrades"),
+        (2, "persistent_jwt_auth_sessions"),
     ]
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'"
+    ).fetchone() is not None
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='auth_sessions'"
     ).fetchone() is not None
 
 
@@ -29,7 +33,7 @@ def test_migrations_are_idempotent():
     conn.commit()
     run_migrations(conn)
 
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
 
 
 def test_baseline_upgrades_legacy_sqlite_columns():
