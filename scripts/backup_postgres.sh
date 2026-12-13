@@ -21,11 +21,11 @@ trap cleanup EXIT
 pg_dump --dbname="$DATABASE_URL" --format=custom --no-owner --file="$temporary_file"
 test -s "$temporary_file"
 pg_restore --list "$temporary_file" >/dev/null
+mv "$temporary_file" "$backup_file"
 (
   cd "$BACKUP_DIR"
-  sha256sum "$(basename "$temporary_file")" > "$(basename "$temporary_checksum")"
+  sha256sum "$(basename "$backup_file")" > "$(basename "$temporary_checksum")"
 )
-mv "$temporary_file" "$backup_file"
 mv "$temporary_checksum" "$checksum_file"
 trap - EXIT
 
