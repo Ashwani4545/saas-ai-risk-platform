@@ -24,6 +24,7 @@ from monitoring.metrics import (
     record_ab_outcome,
     get_metrics,
     get_metrics_content_type,
+    record_database_pool_stats,
 )
 from mlflow_tracking.tracker import get_mlflow_tracker
 from rag.explain import explain_prediction, answer_policy_question, explain_fraud_risk
@@ -164,6 +165,13 @@ def health_ready():
 
 @app.get("/metrics")
 def metrics():
+    """Expose application and database pool metrics for Prometheus."""
+    try:
+        backend = "postgresql" if db._is_postgres() else "sqlite"
+        record_database_pool_stats(backend, db.get_connection_pool_stats())
+    except Exception:
+        # Keep metrics scrape available when the database/pool is degraded.
+        logger.warning("Unable to refresh database connection-pool metrics")
     return Response(content=get_metrics(), media_type=get_metrics_content_type())
 
 

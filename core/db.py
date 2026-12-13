@@ -154,6 +154,22 @@ def init_db():
         _seed_demo_data()
 
 
+def get_connection_pool_stats() -> Dict[str, int]:
+    """Return bounded, non-sensitive connection-pool statistics.
+
+    SQLite has no shared connection pool, so its values are reported as zero.
+    """
+    if not _is_postgres():
+        return {"size": 0, "available": 0, "waiting": 0, "max_size": 0}
+    stats = _get_postgres_pool().get_stats()
+    return {
+        "size": int(stats.get("pool_size", 0)),
+        "available": int(stats.get("pool_available", 0)),
+        "waiting": int(stats.get("requests_waiting", 0)),
+        "max_size": int(stats.get("pool_max", 0)),
+    }
+
+
 def check_database_health() -> Dict[str, Any]:
     """Run a bounded database connectivity check without exposing credentials."""
     backend = "postgresql" if _is_postgres() else "sqlite"

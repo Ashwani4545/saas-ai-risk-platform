@@ -117,6 +117,38 @@ class TestMetricsEndpoint:
         assert "risk_platform" in response.text
 
 
+    def test_metrics_endpoint_exports_postgres_pool_statistics(self, monkeypatch):
+        import api.main as api_module
+
+        monkeypatch.setattr(api_module.db, "_is_postgres", lambda: True)
+        monkeypatch.setattr(
+            api_module.db,
+            "get_connection_pool_stats",
+            lambda: {"size": 8, "available": 3, "waiting": 2, "max_size": 10},
+        )
+
+        response = client.get("/metrics")
+
+        assert response.status_code == 200
+        assert 'risk_platform_db_pool_size{backend="postgresql"} 8.0' in response.text
+        assert 'risk_platform_db_pool_available{backend="postgresql"} 3.0' in response.text
+        assert 'risk_platform_db_pool_waiting{backend="postgresql"} 2.0' in response.text
+        assert 'risk_platform_db_pool_max_size{backend="postgresql"} 10.0' in response.text
+
+    def test_metrics_endpoint_remains_available_when_pool_stats_fail(self, monkeypatch):
+        import api.main as api_module
+
+        def unavailable():
+            raise RuntimeError("pool unavailable")
+
+        monkeypatch.setattr(api_module.db, "get_connection_pool_stats", unavailable)
+
+        response = client.get("/metrics")
+
+        assert response.status_code == 200
+        assert "risk_platform" in response.text
+
+
 class TestAuthEndpoints:
     def test_login_success(self):
         response = client.post("/auth/login", json={"username": "admin", "password": "admin123"})

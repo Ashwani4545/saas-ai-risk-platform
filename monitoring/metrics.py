@@ -51,6 +51,43 @@ AB_TEST_OUTCOMES = Counter(
     ['model_version', 'outcome']
 )
 
+# Database connection-pool metrics. Labels are deliberately limited to
+# backend type to avoid tenant IDs, DSNs, or other high-cardinality values.
+DB_POOL_SIZE = Gauge(
+    "risk_platform_db_pool_size",
+    "Current number of connections in the database pool",
+    ["backend"],
+)
+DB_POOL_AVAILABLE = Gauge(
+    "risk_platform_db_pool_available",
+    "Number of idle connections available in the database pool",
+    ["backend"],
+)
+DB_POOL_WAITING = Gauge(
+    "risk_platform_db_pool_waiting",
+    "Number of callers currently waiting for a database connection",
+    ["backend"],
+)
+DB_POOL_MAX_SIZE = Gauge(
+    "risk_platform_db_pool_max_size",
+    "Configured maximum database pool size",
+    ["backend"],
+)
+
+
+def record_database_pool_stats(backend: str, stats: dict):
+    """Update database pool gauges using non-sensitive, bounded labels."""
+    if backend not in {"postgresql", "sqlite"}:
+        raise ValueError("Unsupported database backend for pool metrics")
+    for metric, key in (
+        (DB_POOL_SIZE, "size"),
+        (DB_POOL_AVAILABLE, "available"),
+        (DB_POOL_WAITING, "waiting"),
+        (DB_POOL_MAX_SIZE, "max_size"),
+    ):
+        metric.labels(backend=backend).set(max(0, int(stats.get(key, 0))))
+
+
 # System metrics
 ACTIVE_TENANTS = Gauge(
     'risk_platform_active_tenants',
