@@ -156,5 +156,23 @@ class TestTokenExpiry:
         assert protected.status_code == 401
 
 
+    def test_session_store_failure_rejects_token_with_service_unavailable(self, monkeypatch):
+        from fastapi import HTTPException
+        from core import db
+
+        token = create_access_token(
+            username="session-user",
+            tenant_id="tenant_1",
+            roles=["user"],
+        )
+        monkeypatch.setattr(
+            db, "is_auth_session_active",
+            lambda *args: (_ for _ in ()).throw(RuntimeError("database unavailable")),
+        )
+        with pytest.raises(HTTPException) as error:
+            decode_access_token(token)
+        assert error.value.status_code == 503
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
