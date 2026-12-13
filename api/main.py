@@ -459,6 +459,17 @@ async def get_tenant_security_audit_events(
     }
 
 
+@app.get("/auth/audit-events/integrity")
+async def verify_tenant_security_audit_integrity(
+    user: Dict = Depends(require_role("admin")),
+):
+    """Verify the append-only audit hash chain for the caller's tenant."""
+    return {
+        "tenant_id": user["tenant_id"],
+        **db.verify_security_audit_chain(user["tenant_id"]),
+    }
+
+
 @app.get("/auth/api-keys/usage")
 async def get_api_key_usage(
     window_hours: int = Query(default=24, ge=1, le=720),
