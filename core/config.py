@@ -108,7 +108,7 @@ if RATE_LIMIT_BACKEND == "redis" and not REDIS_URL:
 
 
 # Browser CORS policy. Production must use explicit HTTPS origins.
-ENVIRONMENT = os.getenv("ENV", "development").strip().lower()
+ENVIRONMENT = os.getenv("APP_ENV", "development").strip().lower()
 CORS_ORIGINS = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "*" if ENVIRONMENT != "production" else "").split(",") if origin.strip()]
 if not CORS_ORIGINS:
     raise RuntimeError("CORS_ORIGINS must contain at least one allowed origin")
