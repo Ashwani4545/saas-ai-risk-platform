@@ -269,7 +269,7 @@ def _apply_audit_event_integrity(conn, is_postgres, prepare_postgres_schema):
                BEGIN
                    RAISE EXCEPTION 'security audit events are append-only';
                END;
-               $"""
+               $audit$"""
         )
         conn.execute("DROP TRIGGER IF EXISTS security_audit_events_append_only ON security_audit_events")
         conn.execute(
