@@ -309,6 +309,56 @@ def create_user(username: str, password: str, tenant_id: str, roles: List[str]) 
     return get_user(username)
 
 
+def create_auth_session(
+    jti: str, username: str, tenant_id: str, expires_at: str
+) -> None:
+    """Persist a JWT session before returning its bearer token to the client."""
+    if not jti or len(jti) > 128 or not username or len(username) > 128:
+        raise ValueError("A valid session identifier and username are required")
+    tenant_id = validate_tenant_id(tenant_id)
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO auth_sessions
+                (jti, username, tenant_id, expires_at, created_at, revoked_at)
+            VALUES (?, ?, ?, ?, ?, NULL)
+            """,
+            (jti, username, tenant_id, expires_at, _now()),
+        )
+
+
+def is_auth_session_active(
+    jti: str, username: str, tenant_id: str
+) -> bool:
+    """Return true only for a persisted, unrevoked, unexpired matching session."""
+    tenant_id = validate_tenant_id(tenant_id)
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT 1 FROM auth_sessions
+            WHERE jti = ? AND username = ? AND tenant_id = ?
+              AND revoked_at IS NULL AND expires_at > ?
+            """,
+            (jti, username, tenant_id, _now()),
+        ).fetchone()
+    return row is not None
+
+
+def revoke_auth_session(jti: str, username: str, tenant_id: str) -> bool:
+    """Revoke only the caller's own active JWT session."""
+    tenant_id = validate_tenant_id(tenant_id)
+    with get_conn() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE auth_sessions SET revoked_at = ?
+            WHERE jti = ? AND username = ? AND tenant_id = ?
+              AND revoked_at IS NULL AND expires_at > ?
+            """,
+            (_now(), jti, username, tenant_id, _now()),
+        )
+    return cursor.rowcount == 1
+
+
 # --- API keys ----------------------------------------------------------------
 
 def _hash_api_key(api_key: str) -> str:
