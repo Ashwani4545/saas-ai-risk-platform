@@ -1,9 +1,13 @@
 """PostgreSQL pool concurrency and tenant-isolation integration tests."""
 
+import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import db
 
