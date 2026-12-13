@@ -1,5 +1,7 @@
 """Main FastAPI application with full integration"""
 from contextlib import asynccontextmanager
+import hashlib
+import hmac
 from html import escape
 
 from fastapi import FastAPI, Depends, Response, HTTPException, Query, Request
@@ -32,7 +34,7 @@ from product_auth.qr_service import generate_serial, generate_qr_svg, verify_pro
 from product_auth.scan_service import compute_scan_features, apply_location_anomaly_rule
 from product_auth.fraud_model import get_fraud_model, FEATURE_COLUMNS as FRAUD_FEATURE_COLUMNS
 from core import db
-from core.config import CORS_ORIGINS, CORS_ALLOW_CREDENTIALS, ENV
+from core.config import CORS_ORIGINS, CORS_ALLOW_CREDENTIALS, ENV, JWT_SECRET_KEY
 from auth.security import (
     get_current_user,
     authenticate_user,
@@ -214,6 +216,35 @@ async def login(request: LoginRequest, http_request: Request):
             status_code=429,
             detail="Too many login attempts. Try again later.",
             headers={"Retry-After": "300"},
+        )
+
+    # Add a second, account-scoped bucket to slow distributed guessing.
+    # HMAC prevents usernames from appearing in Redis keys or being dictionary-reversed.
+    normalized_username = request.username.strip().casefold()
+    account_digest = hmac.new(
+        JWT_SECRET_KEY.encode("utf-8"),
+        normalized_username.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+    try:
+        account_allowed = rate_limiter.check_rate_limit(
+            f"auth:login:account:{account_digest}",
+            limit=20,
+            window_seconds=900,
+        )
+    except Exception as exc:
+        if rate_limiter.backend == "redis":
+            raise HTTPException(
+                status_code=503,
+                detail="Authentication rate limiting service unavailable",
+                headers={"Retry-After": "5"},
+            ) from exc
+        raise
+    if not account_allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many login attempts. Try again later.",
+            headers={"Retry-After": "900"},
         )
 
     user = authenticate_user(request.username, request.password)
