@@ -176,3 +176,74 @@ class TestTokenExpiry:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestActiveSessionManagement:
+    def _token(self, username="session-manager", tenant_id="tenant_1"):
+        return create_access_token(username, tenant_id, ["user"])
+
+    def test_list_active_sessions_is_scoped_and_marks_current(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+        current, other = self._token(), self._token()
+        response = TestClient(app).get("/auth/sessions", headers={"Authorization": f"Bearer {current}"})
+        assert response.status_code == 200
+        sessions = response.json()["sessions"]
+        assert len(sessions) >= 2
+        assert any(item["is_current"] for item in sessions)
+        assert all({"created_at", "expires_at"} <= item.keys() for item in sessions)
+        assert current not in str(response.json()) and other not in str(response.json())
+
+    def test_revoke_selected_session_only_for_same_user_and_tenant(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+        current, target = self._token(), self._token()
+        target_id = decode_access_token(target).jti
+        response = TestClient(app).delete(
+            f"/auth/sessions/{target_id}", headers={"Authorization": f"Bearer {current}"})
+        assert response.status_code == 200
+        assert decode_access_token(current).jti
+        with pytest.raises(AuthenticationError):
+            decode_access_token(target)
+
+    def test_cannot_revoke_another_users_or_tenants_session(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+        owner = self._token(username="owner")
+        foreign = self._token(username="foreign", tenant_id="tenant_2")
+        foreign_id = decode_access_token(foreign).jti
+        response = TestClient(app).delete(
+            f"/auth/sessions/{foreign_id}", headers={"Authorization": f"Bearer {owner}"})
+        assert response.status_code == 404
+        assert decode_access_token(foreign).jti == foreign_id
+
+    def test_revoke_others_preserves_current_and_invalidates_other_sessions(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+        current = self._token(username="revoke-others")
+        other = self._token(username="revoke-others")
+        response = TestClient(app).post(
+            "/auth/sessions/revoke-others", headers={"Authorization": f"Bearer {current}"})
+        assert response.status_code == 200 and response.json()["revoked_count"] >= 1
+        assert decode_access_token(current).jti
+        with pytest.raises(AuthenticationError):
+            decode_access_token(other)
+
+    def test_revoke_all_invalidates_current_and_all_other_sessions(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+        current = self._token(username="revoke-all")
+        other = self._token(username="revoke-all")
+        response = TestClient(app).post(
+            "/auth/sessions/revoke-all", headers={"Authorization": f"Bearer {current}"})
+        assert response.status_code == 200 and response.json()["revoked_count"] >= 2
+        with pytest.raises(AuthenticationError):
+            decode_access_token(current)
+        with pytest.raises(AuthenticationError):
+            decode_access_token(other)
+
+    def test_api_key_cannot_manage_jwt_sessions(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+        response = TestClient(app).get("/auth/sessions", headers={"X-API-Key": "demo-api-key-tenant1"})
+        assert response.status_code == 400

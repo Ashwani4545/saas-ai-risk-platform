@@ -359,6 +359,51 @@ def revoke_auth_session(jti: str, username: str, tenant_id: str) -> bool:
     return cursor.rowcount == 1
 
 
+
+def list_auth_sessions(username: str, tenant_id: str) -> List[Dict[str, Any]]:
+    """Return active, unexpired session metadata for exactly one user and tenant."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not username or len(username) > 128:
+        raise ValueError("A valid username is required")
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT jti, created_at, expires_at FROM auth_sessions
+            WHERE username = ? AND tenant_id = ?
+              AND revoked_at IS NULL AND expires_at > ?
+            ORDER BY created_at DESC
+            """,
+            (username, tenant_id, _now()),
+        ).fetchall()
+    return [{"session_id": row["jti"], "created_at": row["created_at"],
+             "expires_at": row["expires_at"]} for row in rows]
+
+
+def revoke_auth_sessions(
+    username: str, tenant_id: str, except_jti: Optional[str] = None
+) -> int:
+    """Revoke active sessions for one user and tenant, optionally preserving one session."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not username or len(username) > 128:
+        raise ValueError("A valid username is required")
+    now = _now()
+    with get_conn() as conn:
+        if except_jti is None:
+            cursor = conn.execute(
+                """UPDATE auth_sessions SET revoked_at = ?
+                   WHERE username = ? AND tenant_id = ?
+                     AND revoked_at IS NULL AND expires_at > ?""",
+                (now, username, tenant_id, now),
+            )
+        else:
+            cursor = conn.execute(
+                """UPDATE auth_sessions SET revoked_at = ?
+                   WHERE username = ? AND tenant_id = ? AND jti <> ?
+                     AND revoked_at IS NULL AND expires_at > ?""",
+                (now, username, tenant_id, except_jti, now),
+            )
+    return cursor.rowcount
+
 # --- API keys ----------------------------------------------------------------
 
 def _hash_api_key(api_key: str) -> str:
