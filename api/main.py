@@ -136,7 +136,30 @@ class ProductAlertNotificationSettingsRequest(BaseModel):
 
 @app.get("/health")
 def health():
+    """Backward-compatible liveness endpoint."""
     return {"status": "ok", "version": "1.0.0"}
+
+
+@app.get("/health/live")
+def health_live():
+    """Liveness probe: the process is running and can serve requests."""
+    return {"status": "ok", "version": "1.0.0"}
+
+
+@app.get("/health/ready")
+def health_ready():
+    """Readiness probe: required persistent storage is reachable."""
+    database = db.check_database_health()
+    if database["status"] != "ok":
+        raise HTTPException(status_code=503, detail={
+            "status": "not_ready",
+            "database": database,
+        })
+    return {
+        "status": "ready",
+        "version": "1.0.0",
+        "database": database,
+    }
 
 
 @app.get("/metrics")
