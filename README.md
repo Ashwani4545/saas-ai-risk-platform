@@ -1073,3 +1073,8 @@ When an adjacent `.sha256` file exists, the restore script verifies it before ru
 - Schedule backups externally (cron, Kubernetes CronJob, or your managed platform) and monitor failures and backup age.
 - Periodically restore into a disposable PostgreSQL instance and run application, migration, and tenant-isolation checks. Creating an archive alone does not prove recoverability.
 - These scripts do not configure encryption, cloud upload, retention deletion, or a backup schedule; provide those controls in the deployment environment.
+
+
+### Browser CORS policy
+
+Set `CORS_ORIGINS` to a comma-separated list of exact browser origins, including scheme and port (for example, `https://app.example.com,https://admin.example.com`). Local development defaults to `*`; production requires explicit HTTPS origins. `CORS_ALLOW_CREDENTIALS` defaults to `false`; enable it only when cookies or other credentialed cross-origin requests are required. Wildcard origins cannot be combined with credentialed CORS. Allowed methods are GET, POST, PUT, PATCH, DELETE, and OPTIONS; allowed headers are Authorization, Content-Type, and X-API-Key.
