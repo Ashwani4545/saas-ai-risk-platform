@@ -172,6 +172,18 @@ class RateLimiter:
         self.redis_url = redis_url
         self._redis = redis_client
         self._requests: Dict[str, list] = {}
+        self._window_seconds: Dict[str, int] = {}
+        self._last_cleanup = time.monotonic()
+
+    def _cleanup_expired_memory_keys(self, now: datetime) -> None:
+        """Remove inactive keys periodically so arbitrary client identities cannot grow memory forever."""
+        for tracked_key, timestamps in list(self._requests.items()):
+            tracked_window = self._window_seconds.get(tracked_key, 60)
+            cutoff = now - timedelta(seconds=tracked_window)
+            timestamps[:] = [timestamp for timestamp in timestamps if timestamp > cutoff]
+            if not timestamps:
+                self._requests.pop(tracked_key, None)
+                self._window_seconds.pop(tracked_key, None)
 
     def _get_redis(self):
         if self._redis is None:
@@ -195,9 +207,19 @@ class RateLimiter:
             return int(count) <= limit
 
         now = datetime.now(timezone.utc)
-        window_start = now - timedelta(seconds=window_seconds)
+        self._window_seconds[key] = window_seconds
         bucket = self._requests.setdefault(key, [])
+        window_start = now - timedelta(seconds=window_seconds)
         bucket[:] = [timestamp for timestamp in bucket if timestamp > window_start]
+
+        # Sweep expired identities at most once per minute; normal requests only
+        # pay the inexpensive monotonic-clock check.
+        monotonic_now = time.monotonic()
+        if monotonic_now - self._last_cleanup >= 60:
+            self._cleanup_expired_memory_keys(now)
+            self._last_cleanup = monotonic_now
+            bucket = self._requests.setdefault(key, [])
+
         if len(bucket) >= limit:
             return False
         bucket.append(now)
