@@ -195,6 +195,14 @@ def metrics():
     return Response(content=get_metrics(), media_type=get_metrics_content_type())
 
 
+def _record_auth_audit_safely(tenant_id: str, actor: str, action: str, details=None):
+    """Keep authentication/session outcomes stable when audit storage is degraded."""
+    try:
+        db.record_security_audit_event(tenant_id, actor, action, details=details)
+    except Exception:
+        logger.exception("Unable to record authentication security audit event: %s", action)
+
+
 @app.post("/auth/login", response_model=LoginResponse)
 async def login(request: LoginRequest, http_request: Request):
     """Authenticate with a per-client-IP attempt limit to slow password guessing."""
@@ -249,11 +257,26 @@ async def login(request: LoginRequest, http_request: Request):
 
     user = authenticate_user(request.username, request.password)
     if not user:
+        # Audit only when the username maps to a tenant. Unknown usernames still
+        # receive the exact same response, avoiding a tenant/user enumeration signal.
+        try:
+            known_user = db.get_user(request.username)
+            if known_user:
+                _record_auth_audit_safely(
+                    known_user["tenant_id"],
+                    request.username,
+                    "auth.login.failure",
+                    {"reason": "invalid_credentials"},
+                )
+        except Exception:
+            logger.exception("Unable to resolve tenant for failed-login audit event")
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    db.record_security_audit_event(
-        user["tenant_id"], request.username, "auth.login.success"
+
+    token = create_access_token(
+        username=request.username, tenant_id=user["tenant_id"], roles=user["roles"]
     )
-    token = create_access_token(username=request.username, tenant_id=user["tenant_id"], roles=user["roles"])
+    _record_auth_audit_safely(user["tenant_id"], request.username, "auth.login.success")
+    _record_auth_audit_safely(user["tenant_id"], request.username, "auth.session.created")
     return LoginResponse(access_token=token)
 
 
@@ -271,13 +294,7 @@ async def logout(user: Dict = Depends(get_current_user)):
     )
     if not revoked:
         raise HTTPException(status_code=401, detail="Session is no longer active")
-    try:
-        db.record_security_audit_event(
-            user["tenant_id"], user["username"], "auth.logout"
-        )
-    except Exception:
-        # Revocation has already succeeded; audit availability must not undo logout.
-        logger.exception("Unable to record logout audit event")
+    _record_auth_audit_safely(user["tenant_id"], user["username"], "auth.logout")
     return {"status": "logged_out"}
 
 
@@ -301,10 +318,7 @@ async def revoke_auth_session_by_id(session_id: str, user: Dict = Depends(get_cu
         raise HTTPException(status_code=400, detail="Session management requires a bearer token")
     if not db.revoke_auth_session(session_id, user["username"], user["tenant_id"]):
         raise HTTPException(status_code=404, detail="Active session not found")
-    try:
-        db.record_security_audit_event(user["tenant_id"], user["username"], "auth.session.revoked")
-    except Exception:
-        logger.exception("Unable to record session-revocation audit event")
+    _record_auth_audit_safely(user["tenant_id"], user["username"], "auth.session.revoked")
     return {"status": "revoked"}
 
 
@@ -314,13 +328,10 @@ async def revoke_other_auth_sessions(user: Dict = Depends(get_current_user)):
     if user.get("auth_method") != "jwt" or not user.get("session_id"):
         raise HTTPException(status_code=400, detail="Session management requires a session-tracked bearer token")
     count = db.revoke_auth_sessions(user["username"], user["tenant_id"], except_jti=user["session_id"])
-    try:
-        db.record_security_audit_event(
-            user["tenant_id"], user["username"], "auth.sessions.others_revoked",
-            details={"revoked_count": count},
-        )
-    except Exception:
-        logger.exception("Unable to record revoke-others audit event")
+    _record_auth_audit_safely(
+        user["tenant_id"], user["username"], "auth.sessions.others_revoked",
+        {"revoked_count": count},
+    )
     return {"status": "revoked", "revoked_count": count}
 
 
@@ -330,13 +341,10 @@ async def revoke_all_auth_sessions(user: Dict = Depends(get_current_user)):
     if user.get("auth_method") != "jwt":
         raise HTTPException(status_code=400, detail="Session management requires a bearer token")
     count = db.revoke_auth_sessions(user["username"], user["tenant_id"])
-    try:
-        db.record_security_audit_event(
-            user["tenant_id"], user["username"], "auth.sessions.all_revoked",
-            details={"revoked_count": count},
-        )
-    except Exception:
-        logger.exception("Unable to record revoke-all audit event")
+    _record_auth_audit_safely(
+        user["tenant_id"], user["username"], "auth.sessions.all_revoked",
+        {"revoked_count": count},
+    )
     return {"status": "revoked", "revoked_count": count}
 
 @app.post("/auth/api-key")
