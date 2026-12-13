@@ -32,6 +32,7 @@ class TestAuthentication:
         assert payload.sub == "testuser"
         assert payload.tenant_id == "tenant_1"
         assert "user" in payload.roles
+        assert payload.jti
     
     def test_authenticate_user_success(self):
         """Test successful user authentication"""
@@ -103,6 +104,56 @@ class TestTokenExpiry:
         
         with pytest.raises(AuthenticationError):
             decode_access_token(token)
+
+
+    def test_revoked_session_cannot_decode_token(self):
+        token = create_access_token(
+            username="session-user",
+            tenant_id="tenant_1",
+            roles=["user"],
+        )
+        payload = decode_access_token(token)
+        from core import db
+
+        assert payload.jti
+        assert db.revoke_auth_session(payload.jti, payload.sub, payload.tenant_id)
+        with pytest.raises(AuthenticationError, match="revoked"):
+            decode_access_token(token)
+
+    def test_session_is_bound_to_username_and_tenant(self):
+        token = create_access_token(
+            username="session-user",
+            tenant_id="tenant_1",
+            roles=["user"],
+        )
+        payload = decode_access_token(token)
+        from core import db
+
+        assert db.is_auth_session_active(payload.jti, "session-user", "tenant_1")
+        assert not db.is_auth_session_active(payload.jti, "other-user", "tenant_1")
+        assert not db.is_auth_session_active(payload.jti, "session-user", "tenant_2")
+
+    def test_logout_endpoint_revokes_current_bearer_session(self):
+        from fastapi.testclient import TestClient
+        from api.main import app
+
+        token = create_access_token(
+            username="admin",
+            tenant_id="admin",
+            roles=["admin", "user"],
+        )
+        client = TestClient(app)
+        response = client.post(
+            "/auth/logout",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "logged_out"
+        protected = client.get(
+            "/auth/audit-events",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert protected.status_code == 401
 
 
 if __name__ == "__main__":
