@@ -62,7 +62,7 @@ def _reset_login_rate_limit_state():
 
     if rate_limiter.backend == "memory":
         for key in list(rate_limiter._requests):
-            if key.startswith("auth:login:ip:"):
+            if key.startswith(("auth:login:ip:", "auth:login:account:")):
                 rate_limiter._requests.pop(key, None)
                 rate_limiter._window_seconds.pop(key, None)
     yield
