@@ -265,7 +265,7 @@ def _apply_audit_event_integrity(conn, is_postgres, prepare_postgres_schema):
     if is_postgres:
         conn.execute(
             """CREATE OR REPLACE FUNCTION reject_security_audit_event_mutation()
-               RETURNS trigger LANGUAGE plpgsql AS $
+               RETURNS trigger LANGUAGE plpgsql AS $audit$
                BEGIN
                    RAISE EXCEPTION 'security audit events are append-only';
                END;
