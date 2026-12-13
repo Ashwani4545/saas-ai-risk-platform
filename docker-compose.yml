@@ -11,6 +11,9 @@ services:
       - MLFLOW_TRACKING_URI=sqlite:///mlflow.db
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
       - RATE_LIMIT_BACKEND=redis
+      # Uvicorn trusts forwarded client IP headers only from these proxy addresses.
+      # Override with exact proxy IPs/CIDRs; never use '*'.
+      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1}
       - REDIS_URL=redis://redis:6379/0
       - DATABASE_URL=postgresql://risk_platform:${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}@postgres:5432/risk_platform
     volumes:
