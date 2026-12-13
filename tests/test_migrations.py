@@ -16,6 +16,7 @@ def test_baseline_migration_creates_schema_and_records_version():
     assert [(row["version"], row["name"]) for row in versions] == [
         (1, "baseline_schema_and_legacy_column_upgrades"),
         (2, "persistent_jwt_auth_sessions"),
+        (3, "tamper_evident_append_only_audit_events"),
     ]
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'"
@@ -33,7 +34,7 @@ def test_migrations_are_idempotent():
     conn.commit()
     run_migrations(conn)
 
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
 
 
 def test_baseline_upgrades_legacy_sqlite_columns():
@@ -79,3 +80,26 @@ def test_refuses_database_with_unsupported_future_migration_version():
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'"
     ).fetchone() is None
+
+
+
+def test_audit_integrity_migration_backfills_legacy_events_and_installs_guards():
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    from core.migrations import _apply_baseline, _apply_audit_event_integrity
+
+    _apply_baseline(conn, False, lambda sql: sql)
+    conn.execute(
+        "INSERT INTO security_audit_events "
+        "(tenant_id, actor, action, target_fingerprint, details_json, created_at) "
+        "VALUES ('tenant_migrate', 'alice', 'legacy.event', NULL, '{}', '2026-01-01T00:00:00Z')"
+    )
+    _apply_audit_event_integrity(conn, False, lambda sql: sql)
+    row = conn.execute(
+        'SELECT previous_hash, event_hash FROM security_audit_events WHERE tenant_id = ?',
+        ('tenant_migrate',),
+    ).fetchone()
+    assert row['previous_hash'] is None
+    assert len(row['event_hash']) == 64
+    with pytest.raises(sqlite3.IntegrityError, match='append-only'):
+        conn.execute("UPDATE security_audit_events SET action = 'changed'")
