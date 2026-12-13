@@ -218,6 +218,20 @@ async def login(request: LoginRequest, http_request: Request):
 
     user = authenticate_user(request.username, request.password)
     if not user:
+        # Attribute failed attempts to a tenant only when the username exists.
+        # Never persist passwords, raw tokens, or request bodies in the audit trail.
+        try:
+            failed_user = db.get_user(request.username)
+            if failed_user and failed_user.get("tenant_id"):
+                db.record_security_audit_event(
+                    failed_user["tenant_id"],
+                    request.username,
+                    "auth.login.failure",
+                    details={"reason": "invalid_credentials"},
+                )
+        except Exception:
+            # Authentication outcome must not depend on audit-storage availability.
+            logger.exception("Unable to record failed login audit event")
         raise HTTPException(status_code=401, detail="Invalid credentials")
     db.record_security_audit_event(
         user["tenant_id"], request.username, "auth.login.success"

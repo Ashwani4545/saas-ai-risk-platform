@@ -76,3 +76,57 @@ def test_login_fails_closed_when_redis_rate_limiter_is_unavailable(monkeypatch):
 
     assert response.status_code == 503
     assert response.headers["retry-after"] == "5"
+
+
+def test_failed_login_is_audited_without_recording_credentials(monkeypatch):
+    import api.main as api_module
+
+    events = []
+    monkeypatch.setattr(api_module, "authenticate_user", lambda username, password: None)
+    monkeypatch.setattr(
+        api_module.db,
+        "get_user",
+        lambda username: {"tenant_id": "tenant_demo", "is_active": True},
+    )
+    monkeypatch.setattr(
+        api_module.db,
+        "record_security_audit_event",
+        lambda *args, **kwargs: events.append((args, kwargs)),
+    )
+
+    response = client.post(
+        "/auth/login",
+        json={"username": "known-user", "password": "never-store-this"},
+    )
+
+    assert response.status_code == 401
+    assert len(events) == 1
+    args, kwargs = events[0]
+    assert args == ("tenant_demo", "known-user", "auth.login.failure")
+    assert kwargs == {"details": {"reason": "invalid_credentials"}}
+    assert "never-store-this" not in repr(events)
+
+
+def test_failed_login_remains_401_when_audit_storage_fails(monkeypatch):
+    import api.main as api_module
+
+    monkeypatch.setattr(api_module, "authenticate_user", lambda username, password: None)
+    monkeypatch.setattr(
+        api_module.db,
+        "get_user",
+        lambda username: {"tenant_id": "tenant_demo"},
+    )
+
+    def audit_must_not_break_authentication(*args, **kwargs):
+        raise RuntimeError("audit database unavailable")
+
+    monkeypatch.setattr(
+        api_module.db, "record_security_audit_event", audit_must_not_break_authentication
+    )
+
+    response = client.post(
+        "/auth/login",
+        json={"username": "known-user", "password": "wrong-password"},
+    )
+
+    assert response.status_code == 401
