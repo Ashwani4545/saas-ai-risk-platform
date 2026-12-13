@@ -234,6 +234,17 @@ def run_migrations(conn, is_postgres=False, prepare_postgres_schema=lambda sql: 
         row["version"]
         for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
     }
+    known_versions = {version for version, _, _ in MIGRATIONS}
+    unknown_versions = sorted(applied - known_versions)
+    if unknown_versions:
+        latest_supported = max(known_versions, default=0)
+        raise RuntimeError(
+            "Database schema was migrated by a newer or incompatible application "
+            f"(unknown migration versions: {unknown_versions}; "
+            f"latest supported version: {latest_supported}). "
+            "Refusing to start without a compatible migration implementation."
+        )
+
     for version, name, migration in MIGRATIONS:
         if version in applied:
             continue
