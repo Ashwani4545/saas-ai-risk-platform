@@ -825,6 +825,12 @@ In Docker Compose these are set in the `environment` blocks of each service defi
 
 ---
 
+## Database Migrations
+
+The application tracks schema changes in the `schema_migrations` table. Startup applies only unapplied migrations in ascending version order. Migration 1 is an idempotent baseline that creates the current schema and upgrades legacy SQLite/PostgreSQL columns, so existing installations are adopted without dropping application data. PostgreSQL startup migration execution is serialized with a transaction-scoped advisory lock; SQLite uses an immediate write transaction.
+
+For future schema changes, add a new numbered migration to `MIGRATIONS` in `core/migrations.py` and cover both fresh-database creation and upgrades from the prior schema in tests. Do not add new ad-hoc schema alterations to application startup. Back up production databases before deploying schema changes.
+
 ## Running Tests
 
 ```bash
