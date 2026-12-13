@@ -210,8 +210,29 @@ def _apply_baseline(conn, is_postgres, prepare_postgres_schema):
             )
 
 
+def _apply_auth_sessions(conn, is_postgres, prepare_postgres_schema):
+    """Persist JWT session identifiers so issued access tokens can be revoked."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            jti TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_sessions_tenant_user "
+        "ON auth_sessions(tenant_id, username, expires_at)"
+    )
+
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
+    (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
 ]
 
 
