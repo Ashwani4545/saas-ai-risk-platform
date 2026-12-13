@@ -3,11 +3,19 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+import pytest
+
 from core import db
+
+
+pytestmark = pytest.mark.skipif(
+    not db._is_postgres(), reason="concurrent pooled writes require PostgreSQL"
+)
 
 
 def test_concurrent_prediction_writes_remain_tenant_isolated():
     """Parallel pooled connections must not mix tenant prediction records."""
+    db.init_db()
     suffix = uuid4().hex[:12]
     tenant_a = f"load_a_{suffix}"
     tenant_b = f"load_b_{suffix}"
