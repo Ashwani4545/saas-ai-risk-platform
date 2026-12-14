@@ -235,8 +235,8 @@ def _apply_auth_sessions(conn, is_postgres, prepare_postgres_schema):
 def _apply_audit_event_integrity(conn, is_postgres, prepare_postgres_schema):
     """Backfill a per-tenant hash chain and make audit rows append-only."""
     if is_postgres:
-        conn.execute("ALTER TABLE security_audit_events ADD COLUMN IF NOT EXISTS previous_hash TEXT")
-        conn.execute("ALTER TABLE security_audit_events ADD COLUMN IF NOT EXISTS event_hash TEXT")
+        conn.execute("ALTER TABLE security_audit_events ADD COLUMN previous_hash TEXT")
+        conn.execute("ALTER TABLE security_audit_events ADD COLUMN event_hash TEXT")
     else:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(security_audit_events)").fetchall()}
         if "previous_hash" not in columns:
