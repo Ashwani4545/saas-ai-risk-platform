@@ -1,10 +1,12 @@
 """Production configuration safety checks."""
 import os
+from pathlib import Path
 import subprocess
 import sys
 
 
 def test_production_environment_name_is_normalized_before_secret_validation():
+    repository_root = Path(__file__).resolve().parents[1]
     environment = os.environ.copy()
     environment["APP_ENV"] = " Production "
     environment.pop("JWT_SECRET_KEY", None)
@@ -15,6 +17,7 @@ def test_production_environment_name_is_normalized_before_secret_validation():
         capture_output=True,
         text=True,
         env=environment,
+        cwd=repository_root,
         check=False,
     )
 
