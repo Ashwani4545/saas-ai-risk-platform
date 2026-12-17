@@ -67,22 +67,25 @@ jobs:
           pip install -r requirements.txt
       - name: Test PostgreSQL persistence and tenant isolation
         run: pytest postgres_tests/ -v
-      - name: Install PostgreSQL client tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes postgresql-client
       - name: Exercise PostgreSQL backup and restore
         env:
           PGPASSWORD: test_password
         run: |
-          export BACKUP_DIR="$(mktemp -d)"
-          bash scripts/backup_postgres.sh
-          export BACKUP_FILE="$(find "$BACKUP_DIR" -maxdepth 1 -name '*.dump' -print -quit)"
-          test -n "$BACKUP_FILE"
-          createdb --host=localhost --username=risk_platform risk_platform_restore
+          mkdir -p "$GITHUB_WORKSPACE/.ci-backups"
+          docker run --rm --network host \
+            -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
+            -e DATABASE_URL="$DATABASE_URL" -e PGPASSWORD="$PGPASSWORD" \
+            postgres:16 bash -lc '
+              export BACKUP_DIR=/workspace/.ci-backups
+              bash scripts/backup_postgres.sh
+              export BACKUP_FILE="$(find "$BACKUP_DIR" -maxdepth 1 -name "*.dump" -print -quit)"
+              test -n "$BACKUP_FILE"
+              createdb --host=localhost --username=risk_platform risk_platform_restore
+              export DATABASE_URL="postgresql://risk_platform:test_password@localhost:5432/risk_platform_restore"
+              export RESTORE_CONFIRM="YES_I_UNDERSTAND_THIS_REPLACES_DATABASE_OBJECTS"
+              bash scripts/restore_postgres.sh
+              migration_count="$(psql "$DATABASE_URL" --tuples-only --no-align --command="SELECT COUNT(*) FROM schema_migrations")"
+              test "$migration_count" -ge 1
+            '
           export DATABASE_URL="postgresql://risk_platform:test_password@localhost:5432/risk_platform_restore"
-          export RESTORE_CONFIRM="YES_I_UNDERSTAND_THIS_REPLACES_DATABASE_OBJECTS"
-          bash scripts/restore_postgres.sh
-          migration_count="$(psql "$DATABASE_URL" --tuples-only --no-align --command="SELECT COUNT(*) FROM schema_migrations")"
-          test "$migration_count" -ge 1
           pytest postgres_tests/ -v
