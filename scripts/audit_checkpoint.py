@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import db
-from core.audit_checkpoint import create_signed_checkpoint, verify_signed_checkpoint
+from core.audit_checkpoint import (\n    compare_checkpoint_prefixes, create_signed_checkpoint, verify_signed_checkpoint,\n)
 
 
 def _signing_key():
@@ -73,42 +73,6 @@ def _database_heads():
     }
 
 
-def _checkpoint_matches_database(tenant_checkpoints):
-    """Confirm each checkpointed chain is still an exact prefix of the DB chain."""
-    if not tenant_checkpoints:
-        return True, []
-    observed = {
-        tenant_id: {"count": 0, "checkpoint_hash": None}
-        for tenant_id in tenant_checkpoints
-    }
-    # One ordered scan avoids per-tenant queries and checks the exact historical
-    # event at the checkpoint's ordinal, even when newer events have been added.
-    with db.get_conn() as conn:
-        rows = conn.execute(
-            """SELECT tenant_id, event_hash
-               FROM security_audit_events
-               ORDER BY tenant_id ASC, id ASC"""
-        ).fetchall()
-    for row in rows:
-        tenant_id = row["tenant_id"]
-        state = observed.get(tenant_id)
-        if state is None:
-            continue
-        state["count"] += 1
-        checkpoint = tenant_checkpoints[tenant_id]
-        if state["count"] == checkpoint["event_count"]:
-            state["checkpoint_hash"] = row["event_hash"]
-
-    failures = []
-    for tenant_id, checkpoint in tenant_checkpoints.items():
-        state = observed[tenant_id]
-        if state["count"] < checkpoint["event_count"]:
-            failures.append({"tenant_id": tenant_id, "reason": "audit history is shorter than checkpoint"})
-        elif checkpoint["event_count"] and state["checkpoint_hash"] != checkpoint["head_hash"]:
-            failures.append({"tenant_id": tenant_id, "reason": "checkpointed chain prefix does not match"})
-    return not failures, failures
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -135,7 +99,7 @@ def main():
     print("Checkpoint timestamp:", payload["created_at"])
     print("Tenants covered:", len(payload["tenants"]))
     if args.command == "compare":
-        valid, failures = _checkpoint_matches_database(payload["tenants"])
+        with db.get_conn() as conn:\n            rows = conn.execute(\n                """SELECT tenant_id, event_hash\n                   FROM security_audit_events\n                   ORDER BY tenant_id ASC, id ASC"""\n            ).fetchall()\n        valid, failures = compare_checkpoint_prefixes(payload["tenants"], rows)
         if not valid:
             print(json.dumps({"database_match": False, "failures": failures}, indent=2))
             return 1

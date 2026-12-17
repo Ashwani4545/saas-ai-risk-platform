@@ -58,3 +58,44 @@ def test_checkpoint_rejects_invalid_tenant_heads(heads):
 def test_checkpoint_requires_separate_strong_signing_key():
     with pytest.raises(ValueError, match="at least 32 bytes"):
         create_signed_checkpoint(_heads(), "2026-12-17T00:00:00+00:00", "short")
+
+
+def test_checkpoint_prefix_comparison_allows_new_appended_events():
+    from core.audit_checkpoint import compare_checkpoint_prefixes
+
+    checkpoints = {
+        "tenant_a": {"event_count": 2, "head_hash": "b" * 64},
+        "tenant_b": {"event_count": 0, "head_hash": None},
+    }
+    events = [
+        {"tenant_id": "tenant_a", "event_hash": "a" * 64},
+        {"tenant_id": "tenant_a", "event_hash": "b" * 64},
+        {"tenant_id": "tenant_a", "event_hash": "c" * 64},
+        {"tenant_id": "tenant_b", "event_hash": "d" * 64},
+        {"tenant_id": "new_tenant", "event_hash": "e" * 64},
+    ]
+
+    valid, failures = compare_checkpoint_prefixes(checkpoints, events)
+
+    assert valid
+    assert failures == []
+
+
+def test_checkpoint_prefix_comparison_detects_rollback_and_rewrite():
+    from core.audit_checkpoint import compare_checkpoint_prefixes
+
+    checkpoint = {"tenant_a": {"event_count": 2, "head_hash": "b" * 64}}
+    truncated = [{"tenant_id": "tenant_a", "event_hash": "a" * 64}]
+    rewritten = [
+        {"tenant_id": "tenant_a", "event_hash": "a" * 64},
+        {"tenant_id": "tenant_a", "event_hash": "f" * 64},
+        {"tenant_id": "tenant_a", "event_hash": "c" * 64},
+    ]
+
+    valid_truncated, failures_truncated = compare_checkpoint_prefixes(checkpoint, truncated)
+    valid_rewritten, failures_rewritten = compare_checkpoint_prefixes(checkpoint, rewritten)
+
+    assert not valid_truncated
+    assert failures_truncated[0]["reason"] == "audit history is shorter than checkpoint"
+    assert not valid_rewritten
+    assert failures_rewritten[0]["reason"] == "checkpointed chain prefix does not match"

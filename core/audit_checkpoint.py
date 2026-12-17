@@ -67,8 +67,15 @@ def verify_signed_checkpoint(document, signing_key):
         raise ValueError("invalid checkpoint document structure")
     payload = document["payload"]
     signature = document["signature"]
-    if not isinstance(payload, dict) or payload.get("version") != CHECKPOINT_VERSION:
-        raise ValueError("unsupported audit checkpoint version")
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"version", "created_at", "tenants"}
+        or type(payload.get("version")) is not int
+        or payload["version"] != CHECKPOINT_VERSION
+    ):
+        raise ValueError("unsupported audit checkpoint version or structure")
+    if not isinstance(payload["created_at"], str) or not payload["created_at"]:
+        raise ValueError("checkpoint created_at is required")
     if not isinstance(signature, str) or len(signature) != 64:
         raise ValueError("invalid checkpoint signature")
     _validate_tenant_heads(payload.get("tenants"))
@@ -80,3 +87,40 @@ def verify_signed_checkpoint(document, signing_key):
     if not hmac.compare_digest(signature, expected):
         raise ValueError("audit checkpoint signature verification failed")
     return payload
+
+
+
+def compare_checkpoint_prefixes(tenant_checkpoints, ordered_events):
+    """Compare checkpoint heads with ordered current events, allowing later appends."""
+    _validate_tenant_heads(tenant_checkpoints)
+    observed = {
+        tenant_id: {"count": 0, "checkpoint_hash": None}
+        for tenant_id in tenant_checkpoints
+    }
+    for row in ordered_events:
+        tenant_id = row["tenant_id"]
+        state = observed.get(tenant_id)
+        if state is None:
+            continue
+        state["count"] += 1
+        checkpoint = tenant_checkpoints[tenant_id]
+        if state["count"] == checkpoint["event_count"]:
+            state["checkpoint_hash"] = row["event_hash"]
+
+    failures = []
+    for tenant_id, checkpoint in tenant_checkpoints.items():
+        state = observed[tenant_id]
+        if state["count"] < checkpoint["event_count"]:
+            failures.append({
+                "tenant_id": tenant_id,
+                "reason": "audit history is shorter than checkpoint",
+            })
+        elif (
+            checkpoint["event_count"]
+            and state["checkpoint_hash"] != checkpoint["head_hash"]
+        ):
+            failures.append({
+                "tenant_id": tenant_id,
+                "reason": "checkpointed chain prefix does not match",
+            })
+    return not failures, failures
