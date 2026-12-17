@@ -113,7 +113,7 @@ At its core, every prediction request:
 
 ### Observability
 - **Prometheus metrics** — request counts, latencies, prediction counts, risk score distributions, A/B assignment and outcome counters, feature cache hit/miss rates
-- **Grafana dashboards** — pre-wired to scrape Prometheus; default credentials `admin / admin`
+- **Grafana dashboards** — pre-wired to scrape Prometheus; the admin password is supplied through `GRAFANA_ADMIN_PASSWORD`
 - **MLflow experiment tracking** — logs parameters, metrics, and model artifacts per run; queryable via the MLflow UI
 - **Structured logging** — Loguru-based logging throughout all services
 
@@ -287,6 +287,18 @@ Dashboard available at [http://localhost:8501](http://localhost:8501).
 
 Bring up every service — API, Streamlit, Kafka, Prometheus, Grafana, and MLflow — with a single command:
 
+Create an untracked `.env` file first. The following generates separate random values and restricts the file to your user account:
+
+```bash
+umask 077
+cat > .env <<EOF
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 32)
+EOF
+```
+
+Keep `.env` private and never commit it. Compose refuses to start if either required value is missing.
+
 ```bash
 docker-compose up -d
 ```
@@ -297,7 +309,7 @@ docker-compose up -d
 | Streamlit | http://localhost:8501 | Interactive dashboard |
 | Kafka | localhost:9092 | Broker (internal: `kafka:29092`) |
 | Prometheus | http://localhost:9090 | Metrics scraping |
-| Grafana | http://localhost:3000 | Dashboards (`admin / admin`) |
+| Grafana | http://localhost:3000 | Dashboards (username `admin`; password from `GRAFANA_ADMIN_PASSWORD`) |
 | MLflow | http://localhost:5000 | Experiment tracking |
 
 To view logs for a specific service:
@@ -721,7 +733,7 @@ All metrics are exposed at `GET /metrics` in the standard Prometheus text format
 
 Grafana is pre-configured to connect to Prometheus. Access it at [http://localhost:3000](http://localhost:3000).
 
-Default credentials: `admin / admin`
+Sign in with username `admin` and the password stored in your untracked `.env` as `GRAFANA_ADMIN_PASSWORD`. There is no shared default password.
 
 ---
 
