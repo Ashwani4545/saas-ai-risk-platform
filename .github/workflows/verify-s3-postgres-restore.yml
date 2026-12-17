@@ -57,6 +57,13 @@ jobs:
             fi
           done
 
+      - name: Install PostgreSQL 16 client tools
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client-16
+
       - name: Configure read-only AWS credentials with GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:

@@ -47,7 +47,7 @@ raise SystemExit(0)
     dump = b"mock pg custom archive"
     (objects / "nightly.dump").write_bytes(dump)
     (objects / "nightly.dump.sha256").write_text(
-        f"{hashlib.sha256(dump).hexdigest()}  nightly.dump\\n", encoding="utf-8"
+        f"{hashlib.sha256(dump).hexdigest()}  nightly.dump\n", encoding="utf-8"
     )
     env = os.environ.copy()
     env.update(
