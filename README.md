@@ -1010,6 +1010,21 @@ curl "http://localhost:8000/auth/audit-events/integrity" \\
 
 A valid result confirms the stored event contents and links match the chain currently in the database; it is not proof against a privileged database operator who can alter schema/triggers or replace the entire database. Retain audit data indefinitely by default. Do not apply routine row-level TTL deletion: export encrypted, access-controlled backups to durable off-host storage and define an approved archival/legal retention schedule before any controlled purge. Keep backup integrity checks and restore drills separate from this in-database chain check.
 
+
+### Signed off-database audit checkpoints
+
+The in-database hash chain detects changes to retained rows, but a privileged database operator could replace the database and its chain. Create a signed checkpoint and store it outside the database host to provide an independent recovery point:
+
+```bash
+export AUDIT_CHECKPOINT_HMAC_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+python scripts/audit_checkpoint.py create --output ./audit-checkpoints/latest.json
+# Copy the checkpoint to a separate, access-controlled immutable/versioned store.
+python scripts/audit_checkpoint.py verify --input ./audit-checkpoints/latest.json
+python scripts/audit_checkpoint.py compare --input ./audit-checkpoints/latest.json
+```
+
+Keep `AUDIT_CHECKPOINT_HMAC_KEY` in a secret manager separate from the database and checkpoint storage. Back it up securely and define a rotation procedure; losing it prevents signature verification. The `compare` command confirms each checkpointed tenant chain remains an exact prefix of the current database, while allowing later appended events. New tenants created after the checkpoint are allowed. This is an operator-run checkpoint tool, not an automatic cloud upload or immutable-storage integration: schedule it and copy outputs off-host using your deployment platform. Do not store the signing key in the checkpoint file or repository.
+
 ### API key management and quota controls (admin only)
 
 Administrators can create keys with a custom requests-per-minute quota, inspect
