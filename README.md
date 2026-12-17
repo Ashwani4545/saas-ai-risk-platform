@@ -285,7 +285,9 @@ Dashboard available at [http://localhost:8501](http://localhost:8501).
 
 ### Docker Compose (Full Stack)
 
-Bring up every service — API, Streamlit, Kafka, Prometheus, Grafana, and MLflow — with a single command:
+Bring up every service — API, Streamlit, Kafka, Prometheus, Grafana, and MLflow — with a single command.
+
+> **Deployment scope:** this Compose file is intended for local development and integration testing. It runs the frontend with the Vite development server, a single Kafka broker, and MLflow with a local SQLite backend. Loopback port binding and strong passwords do not make this a hardened production topology. For production, use a separately designed deployment with a production frontend build, TLS/reverse-proxy controls, durable managed persistence, monitored backups, and appropriately scaled Kafka/MLflow services.
 
 Create an untracked `.env` file first. The following generates separate random values and restricts the file to your user account:
 
@@ -887,17 +889,43 @@ pytest tests/ --cov=. --cov-report=html
 
 ## Production Considerations
 
-The following items should be addressed before deploying this platform to a production environment:
+### Fail-closed application configuration
 
-- **Change `JWT_SECRET_KEY`** to a cryptographically random value; never commit it to source control.
-- **Use shared production persistence** — PostgreSQL is supported through `DATABASE_URL`; keep SQLite for local single-instance development. Configure Redis for distributed rate limiting across API replicas.
+The application defaults to `APP_ENV=development` when the variable is absent. Docker Compose loads the untracked `.env` file into the API container, so explicitly set `APP_ENV=production` there for a production application deployment. Without it, production-only validation (including required JWT and QR signing secrets and strict HTTPS CORS validation) is not activated.
+
+Generate a production configuration file using real hostnames and store it in a secret manager where possible. This example creates random secrets locally; replace the example origins with the exact HTTPS origins used by your deployment:
+
+```bash
+umask 077
+cat > .env <<EOF
+APP_ENV=production
+SEED_DEMO_DATA=false
+JWT_SECRET_KEY=$(openssl rand -hex 32)
+PRODUCT_QR_SIGNING_KEY=$(openssl rand -hex 48)
+PUBLIC_VERIFICATION_BASE_URL=https://verify.example.com
+CORS_ORIGINS=https://app.example.com,https://admin.example.com
+CORS_ALLOW_CREDENTIALS=false
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 32)
+EOF
+```
+
+Keep the file untracked and readable only by the deployment account. Do not paste generated values into logs, tickets, or source control. The JWT and QR signing keys serve different purposes and must remain separate and stable across replicas/restarts. Losing or rotating either key can invalidate existing tokens or QR signatures respectively. Configure `FORWARDED_ALLOW_IPS` only with the exact trusted reverse-proxy source addresses if a proxy is used; never use `*`.
+
+Before starting a production application instance, confirm that the effective container environment contains `APP_ENV=production`, that every required secret is present, and that the configured public URL and CORS origins are correct. A successful Compose startup is not evidence that the overall deployment is production-hardened.
+
+### Production architecture and operational controls
+
+- **Deployment topology** — the repository's Compose stack is for local integration, not a hardened production deployment. It includes a Vite development server, one Kafka broker, and an MLflow SQLite backend. Replace these with a production frontend build and appropriately managed/scaled services before production use.
+- **Shared production persistence** — use PostgreSQL for shared application state and configure Redis for distributed rate limiting across API replicas. Size database connection pools across all API and worker replicas.
 - **Password hash upgrades** — new passwords use PBKDF2-HMAC-SHA256; retain the legacy SHA-256 verification path only until all older accounts have logged in and upgraded.
-- **Kafka replication** — set `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR` to 3+ in any multi-broker deployment.
+- **Kafka replication** — use a multi-broker deployment and set `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR` to a value supported by the broker count (typically 3).
 - **FAISS index rebuilds** — the current implementation appends vectors but never removes stale entries. Implement a periodic index rebuild for updated customers.
-- **MLflow remote tracking** — point `MLFLOW_TRACKING_URI` at a hosted MLflow server with a proper RDBMS backend.
-- **Secrets management** — use a secrets manager (AWS Secrets Manager, Vault, etc.) rather than environment variables for sensitive values.
-- **CORS policy** — tighten the `allow_origins=["*"]` setting to the specific domains of your frontend.
-- **TLS termination** — place an HTTPS-terminating reverse proxy (nginx, Caddy, or a cloud load balancer) in front of the API and Streamlit services.
+- **MLflow remote tracking** — point `MLFLOW_TRACKING_URI` at a hosted MLflow server with a proper RDBMS backend and durable artifact storage.
+- **Secrets management** — prefer a secrets manager (AWS Secrets Manager, Vault, or your platform's equivalent) rather than long-lived plaintext environment files.
+- **CORS policy** — production rejects wildcard origins and requires explicit HTTPS origins. Keep the allowlist limited to the actual browser application origins.
+- **TLS termination** — place an HTTPS-terminating reverse proxy or load balancer in front of externally reachable services, with firewall rules that prevent direct public access to internal infrastructure.
+- **Backups and recovery** — schedule encrypted off-host PostgreSQL backups, monitor backup age/failures, and periodically restore into an isolated database. The CI restore drill and archive validation do not prove that a production environment can meet its recovery objectives.
 
 - **Trusted reverse proxies** — Uvicorn uses `FORWARDED_ALLOW_IPS` to decide which immediate peer addresses may supply `X-Forwarded-For` and related proxy headers. The Docker Compose default is `127.0.0.1`, which does not trust arbitrary containers or internet clients. If the API is reached through a reverse proxy, set `FORWARDED_ALLOW_IPS` in the untracked `.env` to the proxy's exact source IP address(es) or narrowly scoped CIDR(s), separated by commas. Trust only the proxy that connects directly to Uvicorn; ensure it overwrites incoming forwarded headers rather than passing client-supplied values through. Never set this to `*` or a broad client-facing network. If the proxy's source address is dynamic, assign it a stable address or use a narrowly scoped private subnet dedicated to that proxy.
 
