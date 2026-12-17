@@ -930,6 +930,29 @@ Before starting a production application instance, confirm that the effective co
 - **Trusted reverse proxies** — Uvicorn uses `FORWARDED_ALLOW_IPS` to decide which immediate peer addresses may supply `X-Forwarded-For` and related proxy headers. The Docker Compose default is `127.0.0.1`, which does not trust arbitrary containers or internet clients. If the API is reached through a reverse proxy, set `FORWARDED_ALLOW_IPS` in the untracked `.env` to the proxy's exact source IP address(es) or narrowly scoped CIDR(s), separated by commas. Trust only the proxy that connects directly to Uvicorn; ensure it overwrites incoming forwarded headers rather than passing client-supplied values through. Never set this to `*` or a broad client-facing network. If the proxy's source address is dynamic, assign it a stable address or use a narrowly scoped private subnet dedicated to that proxy.
 
 
+
+
+### Scheduled PostgreSQL backups to encrypted S3 (opt-in)
+
+The repository includes an opt-in GitHub Actions workflow at `.github/workflows/scheduled-postgres-backup.yml`. It runs daily at 02:30 UTC or manually through **Actions → Scheduled PostgreSQL backup → Run workflow**. It creates a PostgreSQL custom-format dump with the repository backup script, validates the archive, generates its SHA-256 sidecar, then publishes both files with the S3 publisher and verifies the uploaded object metadata and sizes.
+
+The workflow is deliberately disabled until the repository variable `ENABLE_SCHEDULED_S3_BACKUPS` is set to the exact string `true`. Configure these repository/environment settings before enabling it:
+
+| Setting | Type | Purpose |
+|---|---|---|
+| `ENABLE_SCHEDULED_S3_BACKUPS=true` | Repository variable | Explicit opt-in gate; otherwise the job is skipped |
+| `AWS_BACKUP_ROLE_ARN` | Repository variable | IAM role trusted for this repository's GitHub OIDC identity |
+| `AWS_REGION` | Repository variable | AWS region used by the credentials action |
+| `S3_BUCKET` | Repository variable | Existing private destination bucket |
+| `S3_PREFIX` | Optional repository variable | Object key prefix; defaults to `saas-ai-risk-platform` |
+| `S3_SSE` | Optional repository variable | `AES256` by default; use `aws:kms` for a KMS-encrypted bucket |
+| `S3_KMS_KEY_ID` | Optional repository variable | KMS key ID/ARN when `S3_SSE=aws:kms` |
+| `BACKUP_DATABASE_URL` | Environment secret | Connection URL for the database to back up |
+
+Create a GitHub Environment named `production-backup` and place `BACKUP_DATABASE_URL` there. Add required reviewers or deployment protection rules if appropriate. The workflow uses GitHub's OIDC token and `aws-actions/configure-aws-credentials`; do not add static AWS access keys. Configure the IAM role trust policy to restrict the OIDC subject to this repository and the `production-backup` environment, and grant only the required S3 object upload/read-metadata permissions for the chosen bucket/prefix (plus KMS permissions only when using SSE-KMS). The bucket should block public access, enforce TLS, enable versioning, and have an operator-reviewed lifecycle/retention policy.
+
+The GitHub-hosted runner must be able to reach the database endpoint. For a private database, use a suitably secured self-hosted runner inside the private network or another approved network path; do not expose PostgreSQL publicly just for this workflow. The workflow serializes runs, uses a PostgreSQL 16 client container, keeps the local archive only for the duration of the job, and fails if configuration, dump validation, checksum validation, upload, or remote verification fails. GitHub Actions failure notifications depend on repository/user notification settings. S3 retention is not deleted by the workflow: configure and test bucket lifecycle separately, and periodically perform an isolated restore drill.
+
 ### Persistent Product Fraud Alerts
 
 Suspicious product scans now create durable alert records in the configured database (SQLite locally or PostgreSQL when `DATABASE_URL` is set). Unregistered or cross-tenant serials create **critical** alerts; registered scans create alerts when the risk class is high or the risk score is at least 0.80. Impossible-travel alerts are marked critical. Alert records include the tenant, serial, signal type, risk score, evidence details, status, and timestamps.

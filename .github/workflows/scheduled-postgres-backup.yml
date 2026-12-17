@@ -1,0 +1,91 @@
+name: Scheduled PostgreSQL backup
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: production-postgres-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump, validate, and publish to S3
+    if: ${{ vars.ENABLE_SCHEDULED_S3_BACKUPS == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production-backup
+    env:
+      DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_BACKUP_ROLE_ARN: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      S3_PREFIX: ${{ vars.S3_PREFIX }}
+      S3_SSE: ${{ vars.S3_SSE }}
+      S3_KMS_KEY_ID: ${{ vars.S3_KMS_KEY_ID }}
+      BACKUP_DIR: ${{ runner.temp }}/postgres-backups
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate required configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          for name in DATABASE_URL AWS_REGION AWS_BACKUP_ROLE_ARN S3_BUCKET; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Required GitHub environment secret/variable is missing: $name"
+              exit 1
+            fi
+          done
+          if [[ "${S3_SSE:-AES256}" == "aws:kms" && -z "${S3_KMS_KEY_ID:-}" ]]; then
+            echo "::error::S3_KMS_KEY_ID is required when S3_SSE=aws:kms"
+            exit 1
+          fi
+          if [[ "${S3_SSE:-AES256}" != "AES256" && "${S3_SSE:-AES256}" != "aws:kms" ]]; then
+            echo "::error::S3_SSE must be AES256 or aws:kms"
+            exit 1
+          fi
+
+      - name: Create and validate PostgreSQL dump
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$BACKUP_DIR"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$BACKUP_DIR:/backups" \
+            -w /workspace \
+            -e DATABASE_URL \
+            -e BACKUP_DIR=/backups \
+            postgres:16 \
+            bash scripts/backup_postgres.sh
+          mapfile -t dumps < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'risk-platform-*.dump' -print)
+          if [[ "${#dumps[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one PostgreSQL dump, found ${#dumps[@]}"
+            exit 1
+          fi
+          echo "BACKUP_ARTIFACT=${dumps[0]}" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-postgres-backup
+
+      - name: Publish and verify encrypted S3 objects
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          ARTIFACT_FILE="$BACKUP_ARTIFACT" bash scripts/publish_artifact_s3.sh
+
+      - name: Remove local backup files
+        if: always()
+        shell: bash
+        run: rm -rf -- "$BACKUP_DIR"
