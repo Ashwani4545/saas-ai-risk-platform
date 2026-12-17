@@ -32,7 +32,7 @@ jobs:
       - name: Test with pytest
         run: pytest
       - name: Validate PostgreSQL backup scripts
-        run: bash -n scripts/backup_postgres.sh scripts/restore_postgres.sh
+        run: bash -n scripts/backup_postgres.sh scripts/restore_postgres.sh scripts/publish_artifact_s3.sh
 
   postgres-integration:
     runs-on: ubuntu-latest

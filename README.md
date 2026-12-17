@@ -1090,7 +1090,35 @@ export BACKUP_DIR='./backups'
 bash scripts/backup_postgres.sh
 ```
 
-The script writes a PostgreSQL custom-format archive and adjacent SHA-256 file. It uses restrictive file permissions, writes temporary files first, validates the archive with `pg_restore --list`, and only then publishes the completed backup. Store backups off-host (preferably encrypted and access-controlled) and define retention according to your recovery objectives.
+The script writes a PostgreSQL custom-format archive and adjacent SHA-256 file. It uses restrictive file permissions, writes temporary files first, validates the archive with `pg_restore --list`, and only then publishes the completed backup.
+
+### Publish a backup or audit checkpoint to S3
+
+The optional publisher uploads an artifact and its adjacent `.sha256` sidecar, then checks the remote object's SHA-256 metadata and byte length with `head-object`. It does not delete local files or apply retention/deletion policies.
+
+```bash
+# Use an AWS role/SSO session or short-lived credentials; avoid long-lived
+# access keys in .env or source control.
+export ARTIFACT_FILE='./backups/risk-platform-YYYYMMDDTHHMMSSZ.dump'
+export S3_BUCKET='your-private-backup-bucket'
+export S3_PREFIX='saas-ai-risk-platform/postgres'
+export S3_SSE='aws:kms'  # AES256 is also supported
+export S3_KMS_KEY_ID='alias/your-backup-key'  # optional; only with aws:kms
+bash scripts/publish_artifact_s3.sh
+```
+
+To publish an audit checkpoint, create it and its checksum first:
+
+```bash
+export AUDIT_CHECKPOINT_HMAC_KEY='(load from your secret manager)'
+python scripts/audit_checkpoint.py create --output ./audit-checkpoints/latest.json
+sha256sum ./audit-checkpoints/latest.json > ./audit-checkpoints/latest.json.sha256
+export ARTIFACT_FILE='./audit-checkpoints/latest.json'
+export S3_PREFIX='saas-ai-risk-platform/audit-checkpoints'
+bash scripts/publish_artifact_s3.sh
+```
+
+The checkpoint HMAC key must remain separate from both the database and S3 credentials/storage. Configure the bucket independently: block public access, require TLS and server-side encryption in its bucket policy, enable versioning, grant only the required upload/read permissions, and define a tested lifecycle/retention policy. Consider S3 Object Lock when immutable retention is required; configure its retention mode and period deliberately. The publisher does not configure bucket policy, versioning, Object Lock, lifecycle rules, schedules, or alerts. Schedule it from a secured host/job and monitor backup age and failures. For restore, retrieve both files, verify the checksum, and use the existing isolated restore procedure.
 
 ### Restore a backup (destructive)
 
