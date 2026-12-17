@@ -10,7 +10,7 @@ try:
 except ImportError:
     pass
 
-ENV = os.getenv("APP_ENV", "development")
+ENV = os.getenv("APP_ENV", "development").strip().lower()
 
 # JWT secret: required in production, auto-generated (with a loud warning) in dev
 # so the app never silently ships with a hardcoded, guessable secret.
