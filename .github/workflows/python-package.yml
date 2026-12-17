@@ -67,6 +67,24 @@ jobs:
           pip install -r requirements.txt
       - name: Test PostgreSQL persistence and tenant isolation
         run: pytest postgres_tests/ -v
+      - name: Create deterministic recovery sentinel
+        run: |
+          export RESTORE_SENTINEL_SUFFIX="$(python -c 'import uuid; print(uuid.uuid4().hex[:12])')"
+          echo "RESTORE_SENTINEL_SUFFIX=$RESTORE_SENTINEL_SUFFIX" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import os
+          from core import db
+
+          suffix = os.environ["RESTORE_SENTINEL_SUFFIX"]
+          tenant_id = f"restore_{suffix}"
+          username = f"restore_user_{suffix}"
+          db.create_user(username, "ci-only-recovery-test-password", tenant_id, ["user"])
+          db.record_security_audit_event(
+              tenant_id, username, "backup.restore.sentinel",
+              details={"purpose": "verify restored application data and audit integrity"},
+          )
+          print(f"Created recovery sentinel for tenant {tenant_id}")
+          PY
       - name: Exercise PostgreSQL backup and restore
         env:
           PGPASSWORD: test_password
@@ -88,4 +106,21 @@ jobs:
               test "$migration_count" -ge 1
             '
           export DATABASE_URL="postgresql://risk_platform:test_password@localhost:5432/risk_platform_restore"
+          python - <<'PY'
+          import os
+          from core import db
+
+          suffix = os.environ["RESTORE_SENTINEL_SUFFIX"]
+          tenant_id = f"restore_{suffix}"
+          username = f"restore_user_{suffix}"
+          restored_user = db.get_user(username)
+          assert restored_user is not None, "sentinel user was not restored"
+          assert restored_user["tenant_id"] == tenant_id, "restored user tenant does not match"
+          integrity = db.verify_security_audit_chain(tenant_id)
+          assert integrity["valid"] is True, f"restored audit chain is invalid: {integrity}"
+          assert integrity["checked_events"] == 1, f"unexpected restored audit event count: {integrity}"
+          events = db.get_security_audit_events(tenant_id)
+          assert events[0]["action"] == "backup.restore.sentinel"
+          print("Recovery verification passed: sentinel user, tenant, and audit chain restored.")
+          PY
           pytest postgres_tests/ -v
