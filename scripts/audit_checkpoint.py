@@ -15,7 +15,9 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import db
-from core.audit_checkpoint import (\n    compare_checkpoint_prefixes, create_signed_checkpoint, verify_signed_checkpoint,\n)
+from core.audit_checkpoint import (
+    compare_checkpoint_prefixes, create_signed_checkpoint, verify_signed_checkpoint,
+)
 
 
 def _signing_key():
