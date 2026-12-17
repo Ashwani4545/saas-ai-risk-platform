@@ -1,0 +1,111 @@
+name: Scheduled PostgreSQL S3 backup
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: production-postgres-s3-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Create and verify PostgreSQL backup
+    runs-on: ubuntu-24.04
+    environment: production-backup
+    timeout-minutes: 45
+    steps:
+      - name: Check required environment configuration
+        env:
+          AWS_BACKUP_ROLE_ARN: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          set -Eeuo pipefail
+          for name in AWS_BACKUP_ROLE_ARN AWS_REGION S3_BUCKET BACKUP_DATABASE_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required production-backup environment value: $name"
+              exit 1
+            fi
+          done
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL and AWS CLI tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client awscli
+          pg_dump --version
+          aws --version
+
+      - name: Configure temporary AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: github-actions-postgres-backup
+
+      - name: Create and validate PostgreSQL archive
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_DIR: ${{ runner.temp }}/postgres-backups
+        run: |
+          set -Eeuo pipefail
+          bash scripts/backup_postgres.sh
+          artifact="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -print -quit)"
+          test -n "$artifact"
+          test -s "$artifact"
+          test -s "$artifact.sha256"
+          echo "artifact_file=$artifact" >> "$GITHUB_OUTPUT"
+        id: backup
+
+      - name: Publish and verify archive in S3
+        env:
+          ARTIFACT_FILE: ${{ steps.backup.outputs.artifact_file }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+          S3_SSE: ${{ vars.S3_SSE }}
+          S3_KMS_KEY_ID: ${{ vars.S3_KMS_KEY_ID }}
+        run: |
+          set -Eeuo pipefail
+          export S3_PREFIX="${S3_PREFIX:-saas-ai-risk-platform/postgres}"
+          export S3_SSE="${S3_SSE:-AES256}"
+          bash scripts/publish_artifact_s3.sh
+
+      - name: Write backup result summary
+        if: success()
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          {
+            echo "## PostgreSQL backup completed"
+            echo
+            echo "- Destination: `s3://${S3_BUCKET}/${S3_PREFIX:-saas-ai-risk-platform/postgres}/`"
+            echo "- Archive: validated by pg_restore and checksum-verified before upload"
+            echo "- Upload: remote SHA-256 metadata and object size verified"
+            echo "- Credentials: short-lived AWS credentials obtained through GitHub OIDC"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send optional Slack failure alert
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ -n "$SLACK_WEBHOOK_URL" ]]; then
+            payload="$(jq -n --arg text "PostgreSQL backup failed for ${GITHUB_REPOSITORY}. Run: $RUN_URL" '{text: $text}')"
+            curl --fail --silent --show-error --retry 2 \
+              -H 'Content-Type: application/json' \
+              --data "$payload" "$SLACK_WEBHOOK_URL" || \
+              echo "::warning::Backup failed and Slack notification could not be delivered."
+          else
+            echo "SLACK_WEBHOOK_URL is not configured; GitHub Actions failure status remains available."
+          fi
