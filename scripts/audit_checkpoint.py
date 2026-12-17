@@ -101,7 +101,13 @@ def main():
     print("Checkpoint timestamp:", payload["created_at"])
     print("Tenants covered:", len(payload["tenants"]))
     if args.command == "compare":
-        with db.get_conn() as conn:\n            rows = conn.execute(\n                """SELECT tenant_id, event_hash\n                   FROM security_audit_events\n                   ORDER BY tenant_id ASC, id ASC"""\n            ).fetchall()\n        valid, failures = compare_checkpoint_prefixes(payload["tenants"], rows)
+        with db.get_conn() as conn:
+            rows = conn.execute(
+                """SELECT tenant_id, event_hash
+                   FROM security_audit_events
+                   ORDER BY tenant_id ASC, id ASC"""
+            ).fetchall()
+        valid, failures = compare_checkpoint_prefixes(payload["tenants"], rows)
         if not valid:
             print(json.dumps({"database_match": False, "failures": failures}, indent=2))
             return 1
