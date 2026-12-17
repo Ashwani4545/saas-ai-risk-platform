@@ -1,6 +1,8 @@
 """Tests for the versioned schema migration runner."""
 import sqlite3
 
+import pytest
+
 from core.migrations import run_migrations
 
 

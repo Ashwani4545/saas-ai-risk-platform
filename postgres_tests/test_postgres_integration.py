@@ -32,6 +32,9 @@ def test_postgres_tenant_scoped_audit_persistence():
     assert len(events) == 1
     assert events[0]["tenant_id"] == tenant_id
     assert events[0]["actor"] == username
+    integrity = db.verify_security_audit_chain(tenant_id)
+    assert integrity["valid"] is True
+    assert integrity["checked_events"] == 1
     assert db.get_security_audit_events("admin") == []
 
 
