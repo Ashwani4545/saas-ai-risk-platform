@@ -1,0 +1,83 @@
+name: Verify S3 PostgreSQL backup restore
+
+on:
+  workflow_dispatch:
+    inputs:
+      object_key:
+        description: Exact S3 .dump object key to verify (including prefix)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: s3-postgres-restore-verification
+  cancel-in-progress: false
+
+jobs:
+  restore-verify:
+    if: ${{ vars.ENABLE_SCHEDULED_S3_BACKUPS == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production-backup
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: restore_test
+          POSTGRES_PASSWORD: local-restore-only
+          POSTGRES_DB: restore_verification
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U restore_test -d restore_verification"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_BACKUP_ROLE_ARN: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      RESTORE_DATABASE_URL: postgresql://restore_test:local-restore-only@127.0.0.1:54329/restore_verification
+      S3_OBJECT_KEY: ${{ inputs.object_key }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate required configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          for name in AWS_REGION AWS_BACKUP_ROLE_ARN S3_BUCKET S3_OBJECT_KEY; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Required GitHub variable or workflow input is missing: $name"
+              exit 1
+            fi
+          done
+
+      - name: Install PostgreSQL 16 client tools
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client-16
+
+      - name: Configure read-only AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-postgres-restore-verify
+
+      - name: Download, verify checksum, and restore
+        shell: bash
+        run: bash scripts/restore_verify_s3.sh
+
+      - name: Confirm restored database responds
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker run --rm --network host postgres:16 \
+            psql "$RESTORE_DATABASE_URL" -v ON_ERROR_STOP=1 -Atc 'SELECT 1'
