@@ -798,7 +798,9 @@ All configuration is via environment variables:
 
 | Variable | Default | Description |
 |---|---|---|
-| `JWT_SECRET_KEY` | `your-secret-key-change-in-production` | Secret used to sign JWT tokens. **Change before deploying.** |
+| `JWT_SECRET_KEY` | Random per-process value in development; required in production | Secret used to sign JWT tokens. Set a stable, cryptographically random value in production so tokens remain valid across restarts and replicas. |
+| `POSTGRES_PASSWORD` | Required by Docker Compose | Password for the Compose PostgreSQL service; supply a strong unique value in the untracked `.env` file. |
+| `GRAFANA_ADMIN_PASSWORD` | Required by Docker Compose | Grafana admin password; supply a strong unique value in the untracked `.env` file. |
 | `DATABASE_URL` | Unset (SQLite at `data/app.db`) | Optional PostgreSQL connection URL; set for shared, multi-instance persistence |
 | `POSTGRES_POOL_MIN_SIZE` | `1` | Minimum number of idle PostgreSQL connections per application process |
 | `POSTGRES_POOL_MAX_SIZE` | `10` | Maximum number of PostgreSQL connections per application process |
