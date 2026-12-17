@@ -54,6 +54,18 @@ def _write_checkpoint(path, document):
             os.unlink(temporary_path)
 
 
+def _verify_database_chains(tenant_ids):
+    """Recompute every retained event hash before trusting stored chain heads."""
+    for tenant_id in sorted(set(tenant_ids)):
+        result = db.verify_security_audit_chain(tenant_id)
+        if not result.get("valid"):
+            event_id = result.get("first_invalid_event_id")
+            raise SystemExit(
+                f"Audit chain integrity check failed for tenant {tenant_id!r}; "
+                f"first invalid event id: {event_id}."
+            )
+
+
 def _database_heads():
     """Read all tenant heads in one statement/snapshot."""
     with db.get_conn() as conn:
@@ -88,8 +100,10 @@ def main():
     key = _signing_key()
 
     if args.command == "create":
+        tenant_heads = _database_heads()
+        _verify_database_chains(tenant_heads.keys())
         document = create_signed_checkpoint(
-            _database_heads(), datetime.now(timezone.utc).isoformat(), key
+            tenant_heads, datetime.now(timezone.utc).isoformat(), key
         )
         _write_checkpoint(args.output, document)
         print("Signed audit checkpoint created:", args.output)
@@ -107,6 +121,9 @@ def main():
                    FROM security_audit_events
                    ORDER BY tenant_id ASC, id ASC"""
             ).fetchall()
+        _verify_database_chains(
+            set(payload["tenants"]) | {row["tenant_id"] for row in rows}
+        )
         valid, failures = compare_checkpoint_prefixes(payload["tenants"], rows)
         if not valid:
             print(json.dumps({"database_match": False, "failures": failures}, indent=2))

@@ -99,3 +99,34 @@ def test_checkpoint_prefix_comparison_detects_rollback_and_rewrite():
     assert failures_truncated[0]["reason"] == "audit history is shorter than checkpoint"
     assert not valid_rewritten
     assert failures_rewritten[0]["reason"] == "checkpointed chain prefix does not match"
+
+
+def test_database_chain_verification_rejects_recomputed_hash_mismatch(monkeypatch):
+    from scripts import audit_checkpoint
+
+    monkeypatch.setattr(
+        audit_checkpoint.db,
+        "verify_security_audit_chain",
+        lambda tenant_id: {
+            "valid": False,
+            "first_invalid_event_id": 42,
+        },
+    )
+
+    with pytest.raises(SystemExit, match="tenant_a.*42"):
+        audit_checkpoint._verify_database_chains(["tenant_a"])
+
+
+def test_database_chain_verification_checks_each_tenant(monkeypatch):
+    from scripts import audit_checkpoint
+
+    checked = []
+    monkeypatch.setattr(
+        audit_checkpoint.db,
+        "verify_security_audit_chain",
+        lambda tenant_id: checked.append(tenant_id) or {"valid": True},
+    )
+
+    audit_checkpoint._verify_database_chains(["tenant_b", "tenant_a", "tenant_b"])
+
+    assert checked == ["tenant_a", "tenant_b"]
