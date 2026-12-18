@@ -95,7 +95,7 @@ def aws_json(*args):
 def main():
     bucket = os.environ.get("S3_BUCKET", "").strip()
     region = os.environ.get("AWS_REGION", "").strip()
-    prefix = os.environ.get("S3_PREFIX", "saas-ai-risk-platform/postgres").strip("/")
+    prefix = os.environ.get("S3_PREFIX", "saas-ai-risk-platform").strip("/")
     try:
         max_age_hours = int(os.environ.get("MAX_BACKUP_AGE_HOURS", "30"))
     except ValueError:
