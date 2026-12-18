@@ -29,7 +29,7 @@ TENANT_SCOPED_TABLES = (
     "users", "api_keys", "api_key_usage_buckets", "predictions", "products",
     "scan_events", "product_scan_alerts", "product_alert_notification_settings",
     "product_alert_notification_outbox", "product_alert_notification_attempts",
-    "auth_sessions", "security_audit_events",
+    "auth_sessions",
 )
 
 
