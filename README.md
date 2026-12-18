@@ -1192,6 +1192,10 @@ Configure the AWS IAM OIDC provider for `token.actions.githubusercontent.com` an
 
 The workflow is deliberately not operational until the environment secret, variables, IAM OIDC trust, bucket policy, and database network access are configured. The bucket owner must separately enable versioning, block public access, enforce TLS/encryption, and define/test lifecycle retention (and Object Lock if required). GitHub Actions logs and run history provide failure visibility even when Slack is not configured. Review the workflow and environment protection settings before enabling scheduled production backups.
 
+### Monitor S3 backup freshness
+
+The opt-in workflow `.github/workflows/monitor-s3-postgres-backup.yml` checks every six hours that the newest PostgreSQL archive and its checksum sidecar are present, non-empty, and within the configured age limit. It validates S3 object metadata without downloading backup data. Configure `MAX_BACKUP_AGE_HOURS` (default 30) and optionally `SLACK_WEBHOOK_URL` in the `production-backup` environment. The AWS role needs prefix-scoped `s3:ListBucket` and object metadata read access (`s3:GetObject`) for the archive and sidecar. A failed check creates a failed Actions run; Slack alerts are sent when the optional webhook is configured. See [S3 backup freshness monitoring](docs/s3-backup-freshness-monitoring.md) for setup and permissions.
+
 ### Restore a backup (destructive)
 
 Restore replaces matching database objects in the target database. First restore into an isolated, empty recovery database and verify the application before considering production recovery.
