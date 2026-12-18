@@ -23,7 +23,7 @@ Use the existing GitHub Actions environment named `production-backup`:
 | Variable | `AWS_BACKUP_ROLE_ARN` | OIDC role assumed by the workflow |
 | Variable | `AWS_REGION` | AWS region |
 | Variable | `S3_BUCKET` | Private backup bucket |
-| Variable (optional) | `S3_PREFIX` | Backup prefix; default `saas-ai-risk-platform/postgres` |
+| Variable (optional) | `S3_PREFIX` | Backup prefix; default `saas-ai-risk-platform` |
 | Variable (optional) | `MAX_BACKUP_AGE_HOURS` | Maximum archive age; default 30, allowed range 1–720 |
 | Secret (optional) | `SLACK_WEBHOOK_URL` | Slack incoming webhook for failure alerts |
 
