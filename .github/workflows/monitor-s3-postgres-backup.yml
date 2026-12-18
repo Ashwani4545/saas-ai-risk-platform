@@ -23,7 +23,7 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION }}
       AWS_BACKUP_ROLE_ARN: ${{ vars.AWS_BACKUP_ROLE_ARN }}
       S3_BUCKET: ${{ vars.S3_BUCKET }}
-      S3_PREFIX: ${{ vars.S3_PREFIX || 'saas-ai-risk-platform/postgres' }}
+      S3_PREFIX: ${{ vars.S3_PREFIX || 'saas-ai-risk-platform' }}
       MAX_BACKUP_AGE_HOURS: ${{ vars.MAX_BACKUP_AGE_HOURS || '30' }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
