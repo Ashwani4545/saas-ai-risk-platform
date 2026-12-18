@@ -1,0 +1,83 @@
+name: Monitor S3 PostgreSQL backup freshness
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: s3-postgres-backup-freshness
+  cancel-in-progress: false
+
+jobs:
+  freshness:
+    if: ${{ vars.ENABLE_SCHEDULED_S3_BACKUPS == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production-backup
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_BACKUP_ROLE_ARN: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      S3_PREFIX: ${{ vars.S3_PREFIX || 'saas-ai-risk-platform/postgres' }}
+      MAX_BACKUP_AGE_HOURS: ${{ vars.MAX_BACKUP_AGE_HOURS || '30' }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          for name in AWS_REGION AWS_BACKUP_ROLE_ARN S3_BUCKET; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Required GitHub variable is missing: $name"
+              exit 1
+            fi
+          done
+
+      - name: Configure read-only AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-postgres-backup-freshness
+
+      - name: Check latest backup and checksum metadata
+        id: freshness
+        run: python scripts/check_s3_backup_freshness.py
+
+      - name: Write monitoring result
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## S3 PostgreSQL backup freshness"
+            echo
+            if [[ "${{ steps.freshness.outcome }}" == "success" ]]; then
+              echo "Latest backup and checksum sidecar passed the freshness and metadata checks."
+            else
+              echo "::error::Backup freshness check failed. Review this workflow run."
+              echo "The check failed. Review the preceding step for the reason."
+            fi
+            echo
+            echo "Configured maximum age: ${MAX_BACKUP_AGE_HOURS} hours"
+            echo "Bucket: ${S3_BUCKET}"
+            echo "Prefix: ${S3_PREFIX}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send Slack alert on failure
+        if: failure() && env.SLACK_WEBHOOK_URL != ''
+        uses: slackapi/slack-github-action@v2
+        with:
+          webhook: ${{ env.SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: |
+            {
+              "text": ":warning: S3 PostgreSQL backup freshness check failed for ${{ github.repository }}. Review: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            }
