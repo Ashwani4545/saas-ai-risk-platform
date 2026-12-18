@@ -28,7 +28,7 @@ def pair(timestamp="20261218T020000Z", modified=None, sidecar_modified=None):
 
 def test_accepts_fresh_backup_with_nonempty_checksum_sidecar():
     result = select_latest_backup(pair(), "saas-ai-risk-platform/postgres", NOW, 30)
-    assert result["status"] if "status" in result else result["key"].endswith(".dump")
+    assert result["key"].endswith(".dump")
     assert result["age_hours"] == 10
     assert result["checksum_size_bytes"] == 90
 
