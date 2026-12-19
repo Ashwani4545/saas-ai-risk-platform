@@ -921,7 +921,7 @@ Before starting a production application instance, confirm that the effective co
 
 The repository includes an opt-in GitHub Actions workflow at `.github/workflows/scheduled-postgres-backup.yml`. It runs daily at 02:30 UTC or manually through **Actions → Scheduled PostgreSQL backup → Run workflow**. It creates a PostgreSQL custom-format dump with the repository backup script, validates the archive, generates its SHA-256 sidecar, then publishes both files with the S3 publisher and verifies the uploaded object metadata and sizes.
 
-The workflow is deliberately disabled until the repository variable `ENABLE_SCHEDULED_S3_BACKUPS` is set to the exact string `true`. Configure these repository/environment settings before enabling it:
+The workflow is deliberately disabled until `ENABLE_SCHEDULED_S3_BACKUPS` is set to the exact string `true` and the required AWS role, region, and bucket variables are present. The production deployment job is skipped (without creating a deployment) when any of those non-secret settings are missing. The `BACKUP_DATABASE_URL` environment secret is validated inside the protected job; if it is absent, the run fails closed with a configuration error. Configure every setting below before opting in:
 
 | Setting | Type | Purpose |
 |---|---|---|
