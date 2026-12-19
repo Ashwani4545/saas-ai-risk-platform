@@ -814,7 +814,7 @@ All configuration is via environment variables:
 | `PRODUCT_QR_SIGNING_KEY` | Development-only fallback | Dedicated HMAC key for product QR signatures; required (32+ characters) in production |
 | `PRODUCT_ALERT_DEDUP_WINDOW_MINUTES` | `30` | Window for coalescing repeated active alerts (0 disables; max 1440) |
 
-In Docker Compose, the API uses the included PostgreSQL 16 service by default. Set `POSTGRES_PASSWORD` in `.env` to a strong value before exposing the stack; the Compose fallback is for local development only. Set `SEED_DEMO_DATA=false` for production deployments.
+In Docker Compose, the API uses the included PostgreSQL 16 service by default. Set `POSTGRES_PASSWORD` in `.env` to a strong value before exposing the stack; the Compose fallback is for local development only. Production startup now rejects `SEED_DEMO_DATA=true`; demo accounts and known demo API keys can never be seeded when `APP_ENV=production`. Keep `SEED_DEMO_DATA=false` for production deployments.
 
 For a direct local run, leave `DATABASE_URL` unset to keep using SQLite. PostgreSQL mode uses a process-wide psycopg connection pool; defaults are 1–10 connections per process with a 5-second acquisition timeout. Tune `POSTGRES_POOL_MIN_SIZE`, `POSTGRES_POOL_MAX_SIZE`, and `POSTGRES_POOL_TIMEOUT_SECONDS` for the deployment. Size the maximum across all API and worker replicas so their combined pool limits stay below the database's connection budget. SQLite mode is unchanged.
 
