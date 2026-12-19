@@ -57,6 +57,15 @@ class TestAuthIsRequired:
         response = client.post("/predict", json={"user_id": 1}, headers={"X-Tenant-ID": "whatever-i-want"})
         assert response.status_code == 401
 
+    def test_client_tenant_header_cannot_override_authenticated_tenant(self):
+        response = client.post(
+            "/predict",
+            json={"user_id": 1},
+            headers={**auth_headers(TENANT_1_KEY), "X-Tenant-ID": "tenant_2"},
+        )
+        assert response.status_code == 200
+        assert response.json()["tenant"] == "tenant_1"
+
     def test_features_without_auth_is_rejected(self):
         response = client.get("/features/1")
         assert response.status_code == 401
