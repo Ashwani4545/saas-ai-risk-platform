@@ -290,10 +290,20 @@ def _apply_audit_event_integrity(conn, is_postgres, prepare_postgres_schema):
         )
 
 
+def _apply_api_key_expiration(conn, is_postgres, prepare_postgres_schema):
+    """Add optional UTC expiration timestamps to API keys."""
+    if is_postgres:
+        conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS expires_at TEXT")
+    else:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
+        if "expires_at" not in columns:
+            conn.execute("ALTER TABLE api_keys ADD COLUMN expires_at TEXT")
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
     (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
     (3, "tamper_evident_append_only_audit_events", _apply_audit_event_integrity),
+    (4, "api_key_expiration", _apply_api_key_expiration),
 ]
 
 
