@@ -7,6 +7,7 @@ import sys
 def _import_config_with_cors(origins, credentials="false"):
     env = os.environ.copy()
     env.update({
+        "SEED_DEMO_DATA": "false",
         "APP_ENV": "production",
         "JWT_SECRET_KEY": "test-jwt-secret-that-is-long-enough-for-production",
         "PRODUCT_QR_SIGNING_KEY": "test-product-signing-key-at-least-32-chars",
