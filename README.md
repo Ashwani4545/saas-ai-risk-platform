@@ -606,6 +606,18 @@ curl -X POST http://localhost:8000/predict \
 
 Rate limit: **1 000 requests / minute**.
 
+API-key anomaly monitoring is available to tenant admins:
+
+- `POST /auth/api-keys/anomalies/evaluate` evaluates recent minute buckets and persists new alerts.
+- `GET /auth/api-keys/anomalies` lists open alerts (`status` can filter acknowledged/resolved alerts).
+- `PATCH /auth/api-keys/anomalies/{alert_id}?status=acknowledged` or `status=resolved` updates an alert.
+
+The initial rules flag a request spike (at least 20 requests in five minutes and at least
+three times the preceding baseline) or a blocked-request burst (at least five blocked
+requests and a blocked fraction of 50% or more). Alerts are deduplicated for one hour,
+stored per tenant, and written to the tamper-evident security audit trail. These are
+heuristics for investigation, not proof of credential compromise.
+
 Admins can update an active managed key's scopes and/or quota with
 `PATCH /auth/api-keys/{fingerprint}`. For example:
 
