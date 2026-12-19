@@ -106,3 +106,23 @@ def test_read_permission_allows_tenant_scoped_feature_read():
     key = db.create_api_key("tenant_1", permissions=["read"])
     response = client.get("/features/1", headers={"X-API-Key": key})
     assert response.status_code == 200
+
+
+def test_api_key_secret_responses_are_never_cacheable():
+    login = client.post(
+        "/auth/login", json={"username": "admin", "password": "admin123"}
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    created = client.post(
+        "/auth/api-keys",
+        headers=headers,
+        json={"permissions": ["read"], "rate_limit_per_minute": 25},
+    )
+    assert created.status_code == 200
+    assert created.headers["cache-control"] == "no-store"
+    assert created.headers["pragma"] == "no-cache"
+
+    listed = client.get("/auth/api-keys", headers=headers)
+    assert listed.status_code == 200
+    assert created.json()["api_key"] not in listed.text
