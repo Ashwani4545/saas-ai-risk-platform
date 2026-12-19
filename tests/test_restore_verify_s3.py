@@ -13,6 +13,7 @@ def _setup(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "calls.txt"
+    calls.touch()
     aws = bin_dir / "aws"
     aws.write_text(
         """#!/usr/bin/env python3
