@@ -1157,6 +1157,143 @@ def record_api_key_usage(tenant_id: str, key_fingerprint: str, allowed: bool) ->
         )
 
 
+
+def evaluate_api_key_anomalies(
+    tenant_id: str, window_minutes: int = 60, limit: int = 100,
+) -> List[Dict[str, Any]]:
+    """Detect blocked-request bursts and sudden traffic spikes for one tenant.
+
+    A spike is at least 20 requests in the latest five minutes and at least
+    three times the preceding 55-minute five-minute-equivalent baseline.
+    A blocked burst requires at least five blocked requests and a blocked
+    fraction of at least 50 percent within the evaluation window.
+    """
+    if not 5 <= window_minutes <= 1440:
+        raise ValueError("window_minutes must be between 5 and 1440")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(minutes=window_minutes)).isoformat()
+    spike_cutoff = (now - timedelta(minutes=5)).isoformat()
+    dedup_cutoff = (now - timedelta(minutes=60)).isoformat()
+    created = []
+    with get_conn() as conn:
+        keys = conn.execute(
+            "SELECT DISTINCT key_fingerprint FROM api_key_usage_buckets "
+            "WHERE tenant_id = ? AND bucket_start >= ? LIMIT ?",
+            (tenant_id, cutoff, limit),
+        ).fetchall()
+        for key_row in keys:
+            fingerprint = key_row["key_fingerprint"]
+            totals = conn.execute(
+                "SELECT COALESCE(SUM(requests), 0) AS requests, "
+                "COALESCE(SUM(blocked_requests), 0) AS blocked "
+                "FROM api_key_usage_buckets WHERE tenant_id = ? "
+                "AND key_fingerprint = ? AND bucket_start >= ?",
+                (tenant_id, fingerprint, cutoff),
+            ).fetchone()
+            recent = conn.execute(
+                "SELECT COALESCE(SUM(requests), 0) AS requests "
+                "FROM api_key_usage_buckets WHERE tenant_id = ? "
+                "AND key_fingerprint = ? AND bucket_start >= ?",
+                (tenant_id, fingerprint, spike_cutoff),
+            ).fetchone()["requests"]
+            baseline = max(0, int(totals["requests"]) - int(recent))
+            baseline_per_five = baseline / max(1, (window_minutes - 5) / 5)
+            candidates = []
+            if recent >= 20 and recent >= max(20, baseline_per_five * 3):
+                candidates.append((
+                    "request_spike", "high",
+                    "Unusual API-key request spike detected",
+                    {"recent_5m_requests": int(recent), "baseline_5m_average": round(baseline_per_five, 2)},
+                ))
+            blocked = int(totals["blocked"])
+            requests = int(totals["requests"])
+            if blocked >= 5 and requests and blocked / requests >= 0.5:
+                candidates.append((
+                    "blocked_request_burst", "high",
+                    "High proportion of API-key requests were blocked",
+                    {"requests": requests, "blocked_requests": blocked, "blocked_fraction": round(blocked / requests, 3)},
+                ))
+            for alert_type, severity, message, details in candidates:
+                existing = conn.execute(
+                    "SELECT alert_id FROM api_key_anomaly_alerts "
+                    "WHERE tenant_id = ? AND key_fingerprint = ? AND alert_type = ? "
+                    "AND status IN ('open', 'acknowledged') AND last_seen_at >= ? "
+                    "ORDER BY last_seen_at DESC LIMIT 1",
+                    (tenant_id, fingerprint, alert_type, dedup_cutoff),
+                ).fetchone()
+                stamp = now.isoformat()
+                if existing:
+                    conn.execute(
+                        "UPDATE api_key_anomaly_alerts SET occurrence_count = occurrence_count + 1, "
+                        "last_seen_at = ?, details_json = ? WHERE alert_id = ? AND tenant_id = ?",
+                        (stamp, json.dumps(details, sort_keys=True), existing["alert_id"], tenant_id),
+                    )
+                    continue
+                alert_id = secrets.token_hex(16)
+                conn.execute(
+                    "INSERT INTO api_key_anomaly_alerts "
+                    "(alert_id, tenant_id, key_fingerprint, alert_type, severity, message, details_json, "
+                    "status, occurrence_count, first_seen_at, last_seen_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?)",
+                    (alert_id, tenant_id, fingerprint, alert_type, severity, message,
+                     json.dumps(details, sort_keys=True), stamp, stamp),
+                )
+                created.append({
+                    "alert_id": alert_id, "tenant_id": tenant_id, "key_fingerprint": fingerprint,
+                    "alert_type": alert_type, "severity": severity, "message": message,
+                    "details": details, "status": "open", "occurrence_count": 1,
+                    "first_seen_at": stamp, "last_seen_at": stamp,
+                })
+    for alert in created:
+        record_security_audit_event(
+            tenant_id, "system:api-key-anomaly-detector", "api_key.anomaly_detected",
+            alert["key_fingerprint"],
+            {"alert_id": alert["alert_id"], "alert_type": alert["alert_type"], **alert["details"]},
+        )
+    return created
+
+
+def list_api_key_anomaly_alerts(
+    tenant_id: str, status: Optional[str] = "open", limit: int = 100,
+) -> List[Dict[str, Any]]:
+    """List anomaly alerts for one tenant without exposing key material."""
+    if status not in {None, "open", "acknowledged", "resolved"}:
+        raise ValueError("invalid alert status")
+    if not 1 <= limit <= 200:
+        raise ValueError("limit must be between 1 and 200")
+    query = "SELECT * FROM api_key_anomaly_alerts WHERE tenant_id = ?"
+    params = [tenant_id]
+    if status is not None:
+        query += " AND status = ?"
+        params.append(status)
+    query += " ORDER BY last_seen_at DESC LIMIT ?"
+    params.append(limit)
+    with get_conn() as conn:
+        rows = conn.execute(query, tuple(params)).fetchall()
+    results = []
+    for row in rows:
+        item = dict(row)
+        item["details"] = json.loads(item.pop("details_json"))
+        results.append(item)
+    return results
+
+
+def update_api_key_anomaly_alert_status(
+    tenant_id: str, alert_id: str, status: str,
+) -> bool:
+    """Acknowledge or resolve an alert within its tenant boundary."""
+    if status not in {"acknowledged", "resolved"}:
+        return False
+    stamp = _now()
+    with get_conn() as conn:
+        result = conn.execute(
+            "UPDATE api_key_anomaly_alerts SET status = ?, acknowledged_at = ? "
+            "WHERE tenant_id = ? AND alert_id = ? AND status IN ('open', 'acknowledged')",
+            (status, stamp if status == "acknowledged" else None, tenant_id, alert_id),
+        )
+        return result.rowcount == 1
 def get_api_key_usage_analytics(
     tenant_id: str, window_hours: int = 24, limit: int = 100
 ) -> Dict[str, Any]:
