@@ -16,7 +16,13 @@ concurrency:
 jobs:
   backup:
     name: Dump, validate, and publish to S3
-    if: ${{ vars.ENABLE_SCHEDULED_S3_BACKUPS == 'true' }}
+    # Do not create a production deployment until the operator has opted in and
+    # all non-secret AWS destination/identity settings are present.
+    if: >-
+      ${{ vars.ENABLE_SCHEDULED_S3_BACKUPS == 'true' &&
+          vars.AWS_BACKUP_ROLE_ARN != '' &&
+          vars.AWS_REGION != '' &&
+          vars.S3_BUCKET != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production-backup
