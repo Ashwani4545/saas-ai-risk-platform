@@ -109,7 +109,6 @@ def test_anomaly_alerts_are_deduplicated_and_tenant_scoped():
 
     key = db.create_api_key("tenant_1")
     fingerprint = hashlib.sha256(db._hash_api_key(key).encode()).hexdigest()[:24]
-    stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
     db.record_api_key_usage("tenant_1", fingerprint, False)
     with db.get_conn() as conn:
         conn.execute(
