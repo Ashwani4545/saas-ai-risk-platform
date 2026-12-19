@@ -606,6 +606,17 @@ curl -X POST http://localhost:8000/predict \
 
 Rate limit: **1 000 requests / minute**.
 
+Admins can update an active managed key's scopes and/or quota with
+`PATCH /auth/api-keys/{fingerprint}`. For example:
+
+```json
+{ "permissions": ["read", "predict"], "rate_limit_per_minute": 500 }
+```
+
+Only `read`, `predict`, `write`, and `admin` scopes are accepted. Every
+change is recorded in the tenant's security audit log. Updates are tenant-scoped
+and cannot modify revoked or expired keys.
+
 ## ML Models & A/B Testing
 
 ### Models
