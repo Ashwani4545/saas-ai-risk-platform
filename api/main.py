@@ -106,8 +106,9 @@ class APIKeyCreateRequest(BaseModel):
     expires_in_days: int = Field(default=90, ge=1, le=365)
 
 
-class APIKeyQuotaUpdateRequest(BaseModel):
-    rate_limit_per_minute: int = Field(ge=1, le=100000)
+class APIKeyUpdateRequest(BaseModel):
+    permissions: Optional[List[str]] = None
+    rate_limit_per_minute: Optional[int] = Field(default=None, ge=1, le=100000)
 
 
 
@@ -402,25 +403,36 @@ async def list_tenant_api_keys(user: Dict = Depends(require_role("admin"))):
 
 
 @app.patch("/auth/api-keys/{fingerprint}")
-async def update_tenant_api_key_quota(
+async def update_tenant_api_key(
     fingerprint: str,
-    request: APIKeyQuotaUpdateRequest,
+    request: APIKeyUpdateRequest,
     user: Dict = Depends(require_role("admin")),
 ):
-    """Change an active tenant key's requests-per-minute quota."""
-    if not db.update_api_key_rate_limit(
-        user["tenant_id"], fingerprint, request.rate_limit_per_minute
+    """Update scopes and/or quota for an active key owned by the authenticated tenant."""
+    allowed_permissions = {"read", "predict", "write", "admin"}
+    if request.permissions is None and request.rate_limit_per_minute is None:
+        raise HTTPException(status_code=422, detail="At least one of permissions or rate_limit_per_minute is required")
+    if request.permissions is not None and (
+        not request.permissions
+        or len(set(request.permissions)) != len(request.permissions)
+        or not set(request.permissions).issubset(allowed_permissions)
+    ):
+        raise HTTPException(status_code=422, detail="permissions must be a non-empty unique list containing only read, predict, write, admin")
+    if not db.update_api_key_settings(
+        user["tenant_id"], fingerprint,
+        permissions=request.permissions,
+        rate_limit=request.rate_limit_per_minute,
     ):
         raise HTTPException(status_code=404, detail="Active API key not found")
+    details = {}
+    if request.permissions is not None:
+        details["permissions"] = request.permissions
+    if request.rate_limit_per_minute is not None:
+        details["rate_limit_per_minute"] = request.rate_limit_per_minute
     db.record_security_audit_event(
-        user["tenant_id"], user["username"], "api_key.quota_updated", fingerprint,
-        {"rate_limit_per_minute": request.rate_limit_per_minute},
+        user["tenant_id"], user["username"], "api_key.settings_updated", fingerprint, details
     )
-    return {
-        "status": "updated",
-        "fingerprint": fingerprint,
-        "rate_limit_per_minute": request.rate_limit_per_minute,
-    }
+    return {"status": "updated", "fingerprint": fingerprint, **details}
 
 
 @app.delete("/auth/api-keys/{fingerprint}")
