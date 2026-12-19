@@ -348,8 +348,10 @@ async def revoke_all_auth_sessions(user: Dict = Depends(get_current_user)):
     return {"status": "revoked", "revoked_count": count}
 
 @app.post("/auth/api-key")
-async def create_api_key(user: Dict = Depends(require_role("admin"))):
+async def create_api_key(response: Response, user: Dict = Depends(require_role("admin"))):
     """Generate a new API key for the caller's own tenant (admin only)."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     api_key = generate_api_key(user["tenant_id"])
     fingerprint = db._api_key_fingerprint(db._hash_api_key(api_key))
     db.record_security_audit_event(
@@ -362,9 +364,12 @@ async def create_api_key(user: Dict = Depends(require_role("admin"))):
 @app.post("/auth/api-keys")
 async def create_managed_api_key(
     request: APIKeyCreateRequest,
+    response: Response,
     user: Dict = Depends(require_role("admin")),
 ):
     """Create a tenant-owned key with explicit permissions and requests/minute quota."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     allowed_permissions = {"read", "predict", "write", "admin"}
     if not request.permissions or len(set(request.permissions)) != len(request.permissions):
         raise HTTPException(status_code=422, detail="permissions must be a non-empty list without duplicates")
@@ -428,8 +433,14 @@ async def revoke_tenant_api_key(fingerprint: str, user: Dict = Depends(require_r
 
 
 @app.post("/auth/api-keys/{fingerprint}/rotate")
-async def rotate_tenant_api_key(fingerprint: str, user: Dict = Depends(require_role("admin"))):
+async def rotate_tenant_api_key(
+    fingerprint: str,
+    response: Response,
+    user: Dict = Depends(require_role("admin")),
+):
     """Atomically revoke an active key and issue a replacement with the same quota/permissions."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     replacement = db.rotate_api_key(user["tenant_id"], fingerprint)
     if replacement is None:
         raise HTTPException(status_code=404, detail="Active API key not found")
