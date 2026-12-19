@@ -126,3 +126,24 @@ def test_api_key_secret_responses_are_never_cacheable():
     listed = client.get("/auth/api-keys", headers=headers)
     assert listed.status_code == 200
     assert created.json()["api_key"] not in listed.text
+
+
+def test_expired_api_key_is_rejected_during_authentication():
+    key = db.create_api_key("tenant_1", permissions=["read"], expires_in_days=1)
+    digest = db._hash_api_key(key)
+    with db.get_conn() as conn:
+        conn.execute(
+            "UPDATE api_keys SET expires_at = ? WHERE api_key = ?",
+            ("2000-01-01T00:00:00+00:00", digest),
+        )
+    response = client.get("/products/alerts", headers={"X-API-Key": key})
+    assert response.status_code == 401
+
+
+def test_api_key_metadata_exposes_expiration_without_secret():
+    key = db.create_api_key("tenant_1", permissions=["read"], expires_in_days=30)
+    fingerprint = db._api_key_fingerprint(db._hash_api_key(key))
+    metadata = next(item for item in db.list_api_keys("tenant_1") if item["fingerprint"] == fingerprint)
+    assert metadata["expires_at"] is not None
+    assert metadata["status"] == "active"
+    assert key not in str(metadata)
