@@ -1173,14 +1173,14 @@ The checkpoint HMAC key must remain separate from both the database and S3 crede
 
 ### Automate daily S3 backups with GitHub Actions (OIDC)
 
-The optional workflow `.github/workflows/postgres-s3-backup.yml` runs daily at 02:30 UTC and can also be started manually from the Actions tab. It creates a custom-format PostgreSQL archive, validates it with `pg_restore --list`, creates a SHA-256 sidecar, and uploads both files through the checksum-verifying S3 publisher. Runs are serialized so two backups cannot overlap. The workflow does not restore databases or delete old objects.
+The optional workflow `.github/workflows/scheduled-postgres-backup.yml` runs daily at 02:30 UTC and can also be started manually from the Actions tab. It is disabled by default and runs only when the `ENABLE_SCHEDULED_S3_BACKUPS` Actions environment variable is set to `true`. It creates a custom-format PostgreSQL archive, validates it with `pg_restore --list`, creates a SHA-256 sidecar, and uploads both files through the checksum-verifying S3 publisher. Runs are serialized so two backups cannot overlap. The workflow does not restore databases or delete old objects.
 
 Before enabling it, configure a GitHub Actions environment named `production-backup` (preferably with required reviewers) and add the following environment configuration:
 
 | Type | Name | Purpose |
 |---|---|---|
 | Secret | `BACKUP_DATABASE_URL` | PostgreSQL connection string for a dedicated, read-only/backup-capable database role |
-| Variable | `AWS_BACKUP_ROLE_ARN` | IAM role ARN that GitHub Actions may assume through OIDC |
+| Variable | `ENABLE_SCHEDULED_S3_BACKUPS` | Set to `true` to enable scheduled/manual production backups; leave unset or `false` to keep the workflow safely disabled |\n| Variable | `AWS_BACKUP_ROLE_ARN` | IAM role ARN that GitHub Actions may assume through OIDC |
 | Variable | `AWS_REGION` | AWS region containing the bucket |
 | Variable | `S3_BUCKET` | Private destination bucket name |
 | Variable (optional) | `S3_PREFIX` | Object prefix; defaults to `saas-ai-risk-platform/postgres` |
@@ -1190,7 +1190,7 @@ Before enabling it, configure a GitHub Actions environment named `production-bac
 
 Configure the AWS IAM OIDC provider for `token.actions.githubusercontent.com` and restrict the role trust policy to this repository and the `production-backup` environment subject (`repo:Ashwani4545/saas-ai-risk-platform:environment:production-backup`). Grant only the S3 permissions needed to upload objects and read their metadata in the target prefix, plus the required KMS permissions if using a customer-managed key. Do not create long-lived AWS access-key secrets. Ensure the database endpoint is reachable from the GitHub-hosted runner; use a suitably secured self-hosted runner if the database is private-network-only.
 
-The workflow is deliberately not operational until the environment secret, variables, IAM OIDC trust, bucket policy, and database network access are configured. The bucket owner must separately enable versioning, block public access, enforce TLS/encryption, and define/test lifecycle retention (and Object Lock if required). GitHub Actions logs and run history provide failure visibility even when Slack is not configured. Review the workflow and environment protection settings before enabling scheduled production backups.
+The workflow is deliberately disabled until `ENABLE_SCHEDULED_S3_BACKUPS=true` and the environment secret, remaining variables, IAM OIDC trust, bucket policy, and database network access are configured. The bucket owner must separately enable versioning, block public access, enforce TLS/encryption, and define/test lifecycle retention (and Object Lock if required). GitHub Actions logs and run history provide failure visibility even when Slack is not configured. Review the workflow and environment protection settings before enabling scheduled production backups.
 
 ### Restore a backup (destructive)
 
