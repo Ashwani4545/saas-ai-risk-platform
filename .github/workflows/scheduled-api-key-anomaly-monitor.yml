@@ -1,0 +1,76 @@
+name: Scheduled API key anomaly monitoring
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-api-key-anomaly-monitor
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Evaluate tenant API key usage
+    if: ${{ vars.ENABLE_API_KEY_ANOMALY_MONITORING == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    env:
+      DATABASE_URL: ${{ secrets.ANOMALY_DATABASE_URL }}
+      APP_ENV: production
+      SEED_DEMO_DATA: "false"
+      KAFKA_ENABLED: "false"
+      MLFLOW_TRACKING_URI: sqlite:///mlflow.db
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Validate database configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "${DATABASE_URL:-}" ]]; then
+            echo "::error::Configure ANOMALY_DATABASE_URL in the production environment secrets."
+            exit 1
+          fi
+          if [[ "$DATABASE_URL" != postgres://* && "$DATABASE_URL" != postgresql://* ]]; then
+            echo "::error::ANOMALY_DATABASE_URL must be a PostgreSQL connection URL."
+            exit 1
+          fi
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install database driver
+        run: python -m pip install --upgrade "psycopg[binary,pool]>=3.1.18"
+      - name: Run tenant-scoped anomaly scan
+        id: scan
+        run: python scripts/run_api_key_anomaly_scan.py
+      - name: Publish scan summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Scheduled API key anomaly scan"
+            echo
+            if [[ "${{ steps.scan.outcome }}" == "success" ]]; then
+              echo "New alerts: ${{ steps.scan.outputs.new_alert_count }}"
+              echo
+              echo "${{ steps.scan.outputs.alert_summary }}"
+            else
+              echo "The scan failed. Review the preceding step logs."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Notify Slack about new high-severity alerts
+        if: success() && steps.scan.outputs.new_alert_count != '0' && secrets.SLACK_WEBHOOK_URL != ''
+        uses: slackapi/slack-github-action@v2
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: |
+            {
+              "text": ":rotating_light: New API key anomaly alerts detected in ${{ github.repository }}. ${{ steps.scan.outputs.new_alert_count }} new alert(s). Review: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            }
