@@ -26,12 +26,12 @@ def main() -> int:
                 alert["tenant_id"], alert["key_fingerprint"],
             )
         )
-    summary = "\\n".join(summary_lines) if summary_lines else "No new anomaly alerts."
+    summary = " | ".join(summary_lines) if summary_lines else "No new anomaly alerts."
     output_path = os.getenv("GITHUB_OUTPUT")
     if output_path:
         with open(output_path, "a", encoding="utf-8") as output:
-            output.write("new_alert_count={0}\\n".format(len(all_alerts)))
-            output.write("alert_summary<<EOF\\n{0}\\nEOF\\n".format(summary))
+            output.write("new_alert_count={0}".format(len(all_alerts)) + chr(10))
+            output.write("alert_summary<<EOF" + chr(10) + summary + chr(10) + "EOF" + chr(10))
     print(json.dumps({
         "status": "ok",
         "tenants_scanned": len(tenants),
