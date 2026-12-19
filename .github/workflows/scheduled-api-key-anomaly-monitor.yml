@@ -21,10 +21,11 @@ jobs:
     environment: production
     env:
       DATABASE_URL: ${{ secrets.ANOMALY_DATABASE_URL }}
-      APP_ENV: production
+      APP_ENV: development
       SEED_DEMO_DATA: "false"
       KAFKA_ENABLED: "false"
       MLFLOW_TRACKING_URI: sqlite:///mlflow.db
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -65,10 +66,10 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Notify Slack about new high-severity alerts
-        if: success() && steps.scan.outputs.new_alert_count != '0' && secrets.SLACK_WEBHOOK_URL != ''
+        if: success() && steps.scan.outputs.new_alert_count != '0' && env.SLACK_WEBHOOK_URL != ''
         uses: slackapi/slack-github-action@v2
         with:
-          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook: ${{ env.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: |
             {
