@@ -95,4 +95,4 @@ def test_rejects_unsafe_object_key(tmp_path):
         ["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False
     )
     assert result.returncode != 0
-    assert "aws " not in calls.read_text(encoding="utf-8")
+    assert not calls.exists() or "aws " not in calls.read_text(encoding="utf-8")
