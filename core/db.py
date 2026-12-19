@@ -512,6 +512,39 @@ def update_api_key_rate_limit(tenant_id: str, fingerprint: str, rate_limit: int)
         return result.rowcount == 1
 
 
+
+def update_api_key_settings(
+    tenant_id: str, fingerprint: str, permissions: Optional[List[str]] = None,
+    rate_limit: Optional[int] = None,
+) -> bool:
+    """Update scopes and/or quota for one active key in the specified tenant."""
+    import re
+    if not re.fullmatch(r"[0-9a-f]{16}", fingerprint or ""):
+        return False
+    if permissions is None and rate_limit is None:
+        return False
+    if rate_limit is not None and not 1 <= rate_limit <= 100000:
+        return False
+    updates = []
+    params = []
+    if permissions is not None:
+        if not permissions or len(set(permissions)) != len(permissions):
+            return False
+        updates.append("permissions = ?")
+        params.append(",".join(permissions))
+    if rate_limit is not None:
+        updates.append("rate_limit = ?")
+        params.append(rate_limit)
+    params.extend([tenant_id, fingerprint, _now()])
+    with get_conn() as conn:
+        result = conn.execute(
+            "UPDATE api_keys SET " + ", ".join(updates) +
+            " WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > ?)",
+            tuple(params),
+        )
+        return result.rowcount == 1
+
 def revoke_api_key(tenant_id: str, fingerprint: str) -> bool:
     """Revoke one active key belonging to the tenant."""
     import re
