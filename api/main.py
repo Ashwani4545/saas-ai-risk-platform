@@ -103,6 +103,7 @@ class LoginRequest(BaseModel):
 class APIKeyCreateRequest(BaseModel):
     permissions: List[str] = ["read", "predict"]
     rate_limit_per_minute: int = Field(default=1000, ge=1, le=100000)
+    expires_in_days: int = Field(default=90, ge=1, le=365)
 
 
 class APIKeyQuotaUpdateRequest(BaseModel):
@@ -377,17 +378,19 @@ async def create_managed_api_key(
     api_key = generate_api_key(
         user["tenant_id"], request.permissions,
         rate_limit=request.rate_limit_per_minute,
+        expires_in_days=request.expires_in_days,
     )
     fingerprint = db._api_key_fingerprint(db._hash_api_key(api_key))
     db.record_security_audit_event(
         user["tenant_id"], user["username"], "api_key.created", fingerprint,
-        {"permissions": request.permissions, "rate_limit_per_minute": request.rate_limit_per_minute},
+        {"permissions": request.permissions, "rate_limit_per_minute": request.rate_limit_per_minute, "expires_in_days": request.expires_in_days},
     )
     return {
         "api_key": api_key,
         "tenant_id": user["tenant_id"],
         "permissions": request.permissions,
         "rate_limit_per_minute": request.rate_limit_per_minute,
+        "expires_in_days": request.expires_in_days,
         "warning": "Store this key securely; it will not be shown again.",
     }
 
