@@ -106,9 +106,9 @@ At its core, every prediction request:
 - **Kafka event streaming** — publishes prediction events and A/B outcomes to dedicated topics with producer retry and graceful degradation when Kafka is unavailable
 
 ### Security & Multi-tenancy
-- **Three authentication methods**: JWT bearer tokens, API keys (`X-API-Key` header), and legacy tenant-ID headers (`X-Tenant-ID`)
+- **Two authentication methods**: JWT bearer tokens and API keys (`X-API-Key` header); tenant identity is always derived from the authenticated principal
 - **Role-based access control** — `admin` role required for model training and API key generation; `user` role for predictions
-- **Per-tenant rate limiting** — in-memory sliding window limiter (100 req/min for header auth, 1 000 req/min for API key/JWT)
+- **Per-tenant rate limiting** — in-memory sliding window limiter (1 000 req/min for authenticated API key/JWT requests)
 - **Full tenant isolation** — every response is scoped to the calling tenant
 
 ### Observability
@@ -564,7 +564,7 @@ If a tenant has no training rows, the endpoint returns **400** and does not fall
 
 ## Authentication Guide
 
-The platform supports three authentication methods, checked in priority order:
+The platform supports two authentication methods. Both establish identity before tenant-scoped operations; a client-supplied tenant header is never an identity source:
 
 ### 1. JWT Bearer Token (recommended for users)
 
@@ -605,21 +605,6 @@ curl -X POST http://localhost:8000/predict \
 ```
 
 Rate limit: **1 000 requests / minute**.
-
-### 3. Tenant Header (legacy / backward-compatible)
-
-No credentials required — just pass a tenant identifier. Useful during development.
-
-```bash
-curl -X POST http://localhost:8000/predict \
-  -H "X-Tenant-ID: tenant_1" \
-  -H "Content-Type: application/json" \
-  -d '{"user_id": 1}'
-```
-
-Rate limit: **100 requests / minute**.
-
----
 
 ## ML Models & A/B Testing
 
