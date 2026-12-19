@@ -147,3 +147,32 @@ def test_api_key_metadata_exposes_expiration_without_secret():
     assert metadata["expires_at"] is not None
     assert metadata["status"] == "active"
     assert key not in str(metadata)
+
+
+def test_admin_can_update_api_key_permissions_and_quota():
+    key = db.create_api_key("tenant_1", permissions=["read"], rate_limit=25)
+    fingerprint = db._api_key_fingerprint(db._hash_api_key(key))
+    login = client.post("/auth/login", json={"username": "admin", "password": "admin123"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    response = client.patch(
+        f"/auth/api-keys/{fingerprint}",
+        headers=headers,
+        json={"permissions": ["read", "predict"], "rate_limit_per_minute": 75},
+    )
+    assert response.status_code == 200
+    stored = db.get_api_key(key)
+    assert stored["permissions"] == "read,predict"
+    assert stored["rate_limit"] == 75
+
+
+def test_api_key_permission_update_rejects_unknown_scopes():
+    key = db.create_api_key("tenant_1", permissions=["read"])
+    fingerprint = db._api_key_fingerprint(db._hash_api_key(key))
+    login = client.post("/auth/login", json={"username": "admin", "password": "admin123"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    response = client.patch(
+        f"/auth/api-keys/{fingerprint}", headers=headers,
+        json={"permissions": ["read", "root"]},
+    )
+    assert response.status_code == 422
+    assert db.get_api_key(key)["permissions"] == "read"
