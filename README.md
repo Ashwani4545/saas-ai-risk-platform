@@ -596,6 +596,10 @@ New API keys are stored as SHA-256 lookup digests rather than recoverable plaint
 Because generated keys contain 256 bits of randomness, a fast one-way digest is
 appropriate for lookup. Existing plaintext keys are migrated to digests the first
 time they are successfully used; clients continue using the original key value.
+Managed keys created through `POST /auth/api-keys` expire after 90 days by default.
+Admins can set `expires_in_days` from 1 to 365 when creating a managed key. Expired
+keys are rejected during authentication and their expiry timestamp is visible in
+key metadata; rotation preserves the original expiry rather than extending access.
 
 ```bash
 curl -X POST http://localhost:8000/predict \
