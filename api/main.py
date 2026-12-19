@@ -14,7 +14,6 @@ import time
 import numpy as np
 from loguru import logger
 
-from multi_tenant.tenant_middleware import get_tenant_id  # kept for the /demo route only
 from ab_testing.ab_engine import choose_model, log_ab_result
 from models.risk_model import get_model, train_and_save_models
 from feature_store.feature_service import get_feature_store, FEATURE_COLUMNS
