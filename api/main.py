@@ -507,6 +507,49 @@ async def get_api_key_usage(
     )
 
 
+@app.post("/auth/api-keys/anomalies/evaluate")
+async def evaluate_api_key_anomalies(
+    window_minutes: int = Query(default=60, ge=5, le=1440),
+    limit: int = Query(default=100, ge=1, le=100),
+    user: Dict = Depends(require_role("admin")),
+):
+    """Evaluate recent API-key usage and persist newly detected anomalies."""
+    return {
+        "tenant_id": user["tenant_id"],
+        "created_alerts": db.evaluate_api_key_anomalies(
+            user["tenant_id"], window_minutes=window_minutes, limit=limit
+        ),
+    }
+
+
+@app.get("/auth/api-keys/anomalies")
+async def list_api_key_anomalies(
+    status: Optional[str] = Query(default="open", regex="^(open|acknowledged|resolved)$"),
+    limit: int = Query(default=100, ge=1, le=200),
+    user: Dict = Depends(require_role("admin")),
+):
+    """List API-key anomaly alerts for the authenticated tenant."""
+    return {
+        "tenant_id": user["tenant_id"],
+        "alerts": db.list_api_key_anomaly_alerts(user["tenant_id"], status=status, limit=limit),
+    }
+
+
+@app.patch("/auth/api-keys/anomalies/{alert_id}")
+async def update_api_key_anomaly_status(
+    alert_id: str,
+    status: str = Query(..., regex="^(acknowledged|resolved)$"),
+    user: Dict = Depends(require_role("admin")),
+):
+    """Acknowledge or resolve an anomaly alert owned by the authenticated tenant."""
+    if not db.update_api_key_anomaly_alert_status(user["tenant_id"], alert_id, status):
+        raise HTTPException(status_code=404, detail="Open API-key anomaly alert not found")
+    db.record_security_audit_event(
+        user["tenant_id"], user["username"], "api_key.anomaly_alert_updated", alert_id,
+        {"status": status},
+    )
+    return {"status": status, "alert_id": alert_id}
+
 
 def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.ndarray:
     feature_store = get_feature_store()
