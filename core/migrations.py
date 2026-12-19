@@ -299,11 +299,36 @@ def _apply_api_key_expiration(conn, is_postgres, prepare_postgres_schema):
         if "expires_at" not in columns:
             conn.execute("ALTER TABLE api_keys ADD COLUMN expires_at TEXT")
 
+
+def _apply_api_key_anomaly_alerts(conn, is_postgres, prepare_postgres_schema):
+    """Persist deduplicated tenant-scoped API-key anomaly alerts."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS api_key_anomaly_alerts (
+            alert_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            key_fingerprint TEXT NOT NULL,
+            alert_type TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            message TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            occurrence_count INTEGER NOT NULL DEFAULT 1,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            acknowledged_at TEXT
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_api_key_anomaly_tenant_status "
+        "ON api_key_anomaly_alerts(tenant_id, status, last_seen_at DESC)"
+    )
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
     (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
     (3, "tamper_evident_append_only_audit_events", _apply_audit_event_integrity),
     (4, "api_key_expiration", _apply_api_key_expiration),
+    (5, "persistent_api_key_anomaly_alerts", _apply_api_key_anomaly_alerts),
 ]
 
 

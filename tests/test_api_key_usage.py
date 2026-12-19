@@ -71,3 +71,64 @@ def test_usage_analytics_rejects_invalid_window_and_limit():
     headers = {"Authorization": f"Bearer {token}"}
     assert client.get("/auth/api-keys/usage?window_hours=721", headers=headers).status_code == 422
     assert client.get("/auth/api-keys/usage?limit=101", headers=headers).status_code == 422
+
+
+def test_anomaly_detector_creates_spike_and_blocked_burst_alerts():
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+
+    key = db.create_api_key("tenant_1")
+    fingerprint = hashlib.sha256(db._hash_api_key(key).encode()).hexdigest()[:24]
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    with db.get_conn() as conn:
+        for offset in range(10, 60, 5):
+            stamp = (now - timedelta(minutes=offset)).isoformat()
+            conn.execute(
+                "INSERT INTO api_key_usage_buckets "
+                "(tenant_id, key_fingerprint, bucket_start, requests, allowed_requests, blocked_requests) "
+                "VALUES (?, ?, ?, 1, 1, 0)",
+                ("tenant_1", fingerprint, stamp),
+            )
+        recent_stamp = (now - timedelta(minutes=2)).isoformat()
+        conn.execute(
+            "INSERT INTO api_key_usage_buckets "
+            "(tenant_id, key_fingerprint, bucket_start, requests, allowed_requests, blocked_requests) "
+            "VALUES (?, ?, ?, 30, 5, 25)",
+            ("tenant_1", fingerprint, recent_stamp),
+        )
+    created = db.evaluate_api_key_anomalies("tenant_1")
+    assert {item["alert_type"] for item in created} == {"request_spike", "blocked_request_burst"}
+    listed = db.list_api_key_anomaly_alerts("tenant_1")
+    assert len(listed) == 2
+    assert all(item["key_fingerprint"] == fingerprint for item in listed)
+
+
+def test_anomaly_alerts_are_deduplicated_and_tenant_scoped():
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+
+    key = db.create_api_key("tenant_1")
+    fingerprint = hashlib.sha256(db._hash_api_key(key).encode()).hexdigest()[:24]
+    stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    db.record_api_key_usage("tenant_1", fingerprint, False)
+    with db.get_conn() as conn:
+        conn.execute(
+            "UPDATE api_key_usage_buckets SET requests = 10, blocked_requests = 10, allowed_requests = 0 "
+            "WHERE tenant_id = ? AND key_fingerprint = ? AND bucket_start = ?",
+            ("tenant_1", fingerprint, datetime.now(timezone.utc).replace(second=0, microsecond=0).isoformat()),
+        )
+    first = db.evaluate_api_key_anomalies("tenant_1")
+    second = db.evaluate_api_key_anomalies("tenant_1")
+    assert len(first) == 1
+    assert second == []
+    assert len(db.list_api_key_anomaly_alerts("tenant_2")) == 0
+
+
+def test_anomaly_endpoints_are_admin_only_and_tenant_scoped():
+    login = client.post("/auth/login", json={"username": "admin", "password": "admin123"})
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/auth/api-keys/anomalies", headers={"X-API-Key": "demo-api-key-tenant1"}).status_code == 403
+    response = client.get("/auth/api-keys/anomalies", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["tenant_id"] == "admin"
