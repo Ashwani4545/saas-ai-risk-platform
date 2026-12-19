@@ -421,13 +421,15 @@ def get_api_key(api_key: str) -> Optional[Dict[str, Any]]:
     digest = _hash_api_key(api_key)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM api_keys WHERE api_key = ? AND revoked_at IS NULL", (digest,)
+            "SELECT * FROM api_keys WHERE api_key = ? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > ?)", (digest, _now())
         ).fetchone()
         if row is None:
             # Backward-compatible one-time migration for keys created before
             # hashed-at-rest storage was introduced.
             legacy = conn.execute(
-                "SELECT * FROM api_keys WHERE api_key = ? AND revoked_at IS NULL", (api_key,)
+                "SELECT * FROM api_keys WHERE api_key = ? AND revoked_at IS NULL "
+                "AND (expires_at IS NULL OR expires_at > ?)", (api_key, _now())
             ).fetchone()
             if legacy is None:
                 return None
@@ -446,17 +448,21 @@ def _api_key_fingerprint(api_key_hash: str) -> str:
     return api_key_hash.split("$", 1)[-1][:16]
 
 
-def create_api_key(tenant_id: str, permissions: Optional[List[str]] = None, rate_limit: int = 1000) -> str:
+def create_api_key(tenant_id: str, permissions: Optional[List[str]] = None, rate_limit: int = 1000, expires_in_days: Optional[int] = 90) -> str:
     """Create a random API key and persist only its one-way lookup digest."""
     if not 1 <= rate_limit <= 100000:
         raise ValueError("rate_limit must be between 1 and 100000")
     api_key = f"rsk_{secrets.token_urlsafe(32)}"
+    if expires_in_days is not None and not 1 <= expires_in_days <= 365:
+        raise ValueError("expires_in_days must be between 1 and 365, or None")
     perms = permissions or ["read", "predict"]
+    created_at = datetime.now(timezone.utc)
+    expires_at = (created_at + timedelta(days=expires_in_days)).isoformat() if expires_in_days is not None else None
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at, revoked_at) "
-            "VALUES (?, ?, ?, ?, ?, NULL)",
-            (_hash_api_key(api_key), tenant_id, ",".join(perms), rate_limit, _now()),
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at, revoked_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL, ?)",
+            (_hash_api_key(api_key), tenant_id, ",".join(perms), rate_limit, created_at.isoformat(), expires_at),
         )
     return api_key
 
@@ -465,7 +471,7 @@ def list_api_keys(tenant_id: str) -> List[Dict[str, Any]]:
     """List metadata only for one tenant; never expose stored key digests."""
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT api_key, permissions, rate_limit, created_at, revoked_at "
+            "SELECT api_key, permissions, rate_limit, created_at, revoked_at, expires_at "
             "FROM api_keys WHERE tenant_id = ? ORDER BY created_at DESC",
             (tenant_id,),
         ).fetchall()
@@ -486,7 +492,8 @@ def list_api_keys(tenant_id: str) -> List[Dict[str, Any]]:
                 "rate_limit_per_minute": row["rate_limit"],
                 "created_at": row["created_at"],
                 "revoked_at": row["revoked_at"],
-                "status": "revoked" if row["revoked_at"] else "active",
+                "expires_at": row["expires_at"],
+                "status": "revoked" if row["revoked_at"] else ("expired" if row["expires_at"] and row["expires_at"] <= _now() else "active"),
             })
     return result
 
@@ -527,7 +534,7 @@ def rotate_api_key(tenant_id: str, fingerprint: str) -> Optional[str]:
     replacement = f"rsk_{secrets.token_urlsafe(32)}"
     with get_conn() as conn:
         old = conn.execute(
-            "SELECT permissions, rate_limit FROM api_keys "
+            "SELECT permissions, rate_limit, expires_at FROM api_keys "
             "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL",
             (tenant_id, fingerprint),
         ).fetchone()
@@ -539,9 +546,9 @@ def rotate_api_key(tenant_id: str, fingerprint: str) -> Optional[str]:
             (_now(), tenant_id, fingerprint),
         )
         conn.execute(
-            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at, revoked_at) "
-            "VALUES (?, ?, ?, ?, ?, NULL)",
-            (_hash_api_key(replacement), tenant_id, old["permissions"], old["rate_limit"], _now()),
+            "INSERT INTO api_keys (api_key, tenant_id, permissions, rate_limit, created_at, revoked_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, NULL, ?)",
+            (_hash_api_key(replacement), tenant_id, old["permissions"], old["rate_limit"], _now(), old["expires_at"]),
         )
     return replacement
 
