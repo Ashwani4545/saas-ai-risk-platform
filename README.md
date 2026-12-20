@@ -606,6 +606,15 @@ curl -X POST http://localhost:8000/predict \
 
 Rate limit: **1 000 requests / minute**.
 
+API-key anomaly detection can also run automatically through the GitHub Actions
+workflow `.github/workflows/scheduled-api-key-anomaly-monitor.yml` every five minutes.
+To enable it, set the `ENABLE_API_KEY_ANOMALY_MONITORING` repository variable to
+`true` and add a PostgreSQL connection URL as the `ANOMALY_DATABASE_URL` secret
+in the `production` environment. Optionally configure `SLACK_WEBHOOK_URL` in that
+environment to receive a notification when a scan creates new alerts. The workflow
+uses read-only repository permissions and never prints the database URL.
+It scans all tenant IDs from the shared database and evaluates each tenant separately.
+
 API-key anomaly monitoring is available to tenant admins:
 
 - `POST /auth/api-keys/anomalies/evaluate` evaluates recent minute buckets and persists new alerts.
