@@ -1213,6 +1213,10 @@ The workflow is deliberately disabled until `ENABLE_SCHEDULED_S3_BACKUPS=true` a
 
 The opt-in workflow `.github/workflows/monitor-s3-postgres-backup.yml` checks every six hours that the newest PostgreSQL archive and its checksum sidecar are present, non-empty, and within the configured age limit. It validates S3 object metadata without downloading backup data. Configure `MAX_BACKUP_AGE_HOURS` (default 30) and optionally `SLACK_WEBHOOK_URL` in the `production-backup` environment. The AWS role needs prefix-scoped `s3:ListBucket` and object metadata read access (`s3:GetObject`) for the archive and sidecar. A failed check creates a failed Actions run; Slack alerts are sent when the optional webhook is configured. See [S3 backup freshness monitoring](docs/s3-backup-freshness-monitoring.md) for setup and permissions.
 
+### Audit S3 backup retention and immutability
+
+The optional weekly workflow `.github/workflows/audit-s3-backup-retention.yml` performs a read-only audit of bucket versioning, S3 Object Lock, and lifecycle expiration rules. It requires bucket versioning to be enabled, reports Object Lock/default retention, and flags lifecycle expiration actions for review. Set the `production-backup` environment variable `REQUIRE_S3_OBJECT_LOCK=true` when immutable retention is required; the audit then fails unless Object Lock and a default retention rule are configured. Its IAM role needs only `s3:GetBucketVersioning`, `s3:GetBucketObjectLockConfiguration`, and `s3:GetLifecycleConfiguration`. The audit never changes bucket configuration or objects. See [S3 backup retention audit](docs/s3-backup-retention-audit.md). Do not enable Object Lock or modify lifecycle rules without an approved retention and recovery policy.
+
 ### Restore a backup (destructive)
 
 Restore replaces matching database objects in the target database. First restore into an isolated, empty recovery database and verify the application before considering production recovery.

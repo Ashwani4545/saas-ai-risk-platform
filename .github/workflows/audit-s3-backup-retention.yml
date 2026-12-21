@@ -1,0 +1,65 @@
+name: Audit S3 backup retention configuration
+
+on:
+  schedule:
+    - cron: "30 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: s3-backup-retention-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: ${{ vars.ENABLE_SCHEDULED_S3_BACKUPS == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production-backup
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_BACKUP_ROLE_ARN: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      REQUIRE_S3_OBJECT_LOCK: ${{ vars.REQUIRE_S3_OBJECT_LOCK || 'false' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          for name in AWS_REGION AWS_BACKUP_ROLE_ARN S3_BUCKET; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Required GitHub variable is missing: $name"
+              exit 1
+            fi
+          done
+          case "$REQUIRE_S3_OBJECT_LOCK" in
+            true|false) ;;
+            *) echo "::error::REQUIRE_S3_OBJECT_LOCK must be true or false"; exit 1 ;;
+          esac
+
+      - name: Configure read-only AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: github-s3-retention-audit
+
+      - name: Audit bucket versioning, Object Lock, and lifecycle rules
+        run: python scripts/audit_s3_backup_retention.py
+
+      - name: Summarize audit scope
+        if: always()
+        run: |
+          {
+            echo "## S3 backup retention configuration audit"
+            echo
+            echo "- Bucket: ${S3_BUCKET}"
+            echo "- Object Lock required: ${REQUIRE_S3_OBJECT_LOCK}"
+            echo "- Read-only: no bucket settings or objects are changed."
+          } >> "$GITHUB_STEP_SUMMARY"
