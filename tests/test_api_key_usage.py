@@ -76,8 +76,12 @@ def test_usage_analytics_rejects_invalid_window_and_limit():
 def test_anomaly_detector_creates_spike_and_blocked_burst_alerts():
     import hashlib
     from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
 
-    key = db.create_api_key("tenant_1")
+    suffix = uuid4().hex[:12]
+    tenant_id = f"anomaly_test_{suffix}"
+    db.create_user(f"anomaly_user_{suffix}", "test-password", tenant_id, ["user"])
+    key = db.create_api_key(tenant_id)
     fingerprint = hashlib.sha256(db._hash_api_key(key).encode()).hexdigest()[:24]
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
     with db.get_conn() as conn:
@@ -87,21 +91,20 @@ def test_anomaly_detector_creates_spike_and_blocked_burst_alerts():
                 "INSERT INTO api_key_usage_buckets "
                 "(tenant_id, key_fingerprint, bucket_start, requests, allowed_requests, blocked_requests) "
                 "VALUES (?, ?, ?, 1, 1, 0)",
-                ("tenant_1", fingerprint, stamp),
+                (tenant_id, fingerprint, stamp),
             )
         recent_stamp = (now - timedelta(minutes=2)).isoformat()
         conn.execute(
             "INSERT INTO api_key_usage_buckets "
             "(tenant_id, key_fingerprint, bucket_start, requests, allowed_requests, blocked_requests) "
             "VALUES (?, ?, ?, 30, 5, 25)",
-            ("tenant_1", fingerprint, recent_stamp),
+            (tenant_id, fingerprint, recent_stamp),
         )
-    created = db.evaluate_api_key_anomalies("tenant_1")
+    created = db.evaluate_api_key_anomalies(tenant_id)
     assert {item["alert_type"] for item in created} == {"request_spike", "blocked_request_burst"}
-    listed = db.list_api_key_anomaly_alerts("tenant_1")
+    listed = db.list_api_key_anomaly_alerts(tenant_id)
     assert len(listed) == 2
     assert all(item["key_fingerprint"] == fingerprint for item in listed)
-
 
 def test_anomaly_alerts_are_deduplicated_and_tenant_scoped():
     import hashlib
