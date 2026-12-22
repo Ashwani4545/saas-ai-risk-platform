@@ -9,17 +9,15 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core import db
+from core.migrations import MIGRATIONS
 
-EXPECTED_MIGRATIONS = {
-    1: "baseline_schema_and_legacy_column_upgrades",
-    2: "persistent_jwt_auth_sessions",
-    3: "tamper_evident_append_only_audit_events",
-}
+EXPECTED_MIGRATIONS = {version: name for version, name, _ in MIGRATIONS}
 REQUIRED_TABLES = {
     "schema_migrations", "tenants", "users", "api_keys", "api_key_usage_buckets",
     "predictions", "products", "scan_events", "product_scan_alerts",
     "product_alert_notification_settings", "product_alert_notification_outbox",
     "product_alert_notification_attempts", "auth_sessions", "security_audit_events",
+    "api_key_anomaly_alerts",
 }
 REQUIRED_AUDIT_COLUMNS = {
     "id", "tenant_id", "actor", "action", "target_fingerprint",
