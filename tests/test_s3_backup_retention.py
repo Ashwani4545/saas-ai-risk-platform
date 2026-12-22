@@ -1,9 +1,4 @@
 """Tests for the read-only S3 backup retention configuration audit."""
-import json
-import os
-import subprocess
-from pathlib import Path
-
 import pytest
 
 from scripts.audit_s3_backup_retention import (
