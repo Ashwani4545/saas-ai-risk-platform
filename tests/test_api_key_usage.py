@@ -108,20 +108,22 @@ def test_anomaly_detector_creates_spike_and_blocked_burst_alerts():
 
 def test_anomaly_alerts_are_deduplicated_and_tenant_scoped():
     import hashlib
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
+    from uuid import uuid4
 
-    key = db.create_api_key("tenant_1")
+    tenant_id = f"dedupe_test_{uuid4().hex[:12]}"
+    db.create_user(f"dedupe_user_{uuid4().hex[:12]}", "test-password", tenant_id, ["user"])
+    key = db.create_api_key(tenant_id)
     fingerprint = hashlib.sha256(db._hash_api_key(key).encode()).hexdigest()[:24]
-    stamp = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-    db.record_api_key_usage("tenant_1", fingerprint, False)
+    db.record_api_key_usage(tenant_id, fingerprint, False)
     with db.get_conn() as conn:
         conn.execute(
             "UPDATE api_key_usage_buckets SET requests = 10, blocked_requests = 10, allowed_requests = 0 "
             "WHERE tenant_id = ? AND key_fingerprint = ? AND bucket_start = ?",
-            ("tenant_1", fingerprint, datetime.now(timezone.utc).replace(second=0, microsecond=0).isoformat()),
+            (tenant_id, fingerprint, datetime.now(timezone.utc).replace(second=0, microsecond=0).isoformat()),
         )
-    first = db.evaluate_api_key_anomalies("tenant_1")
-    second = db.evaluate_api_key_anomalies("tenant_1")
+    first = db.evaluate_api_key_anomalies(tenant_id)
+    second = db.evaluate_api_key_anomalies(tenant_id)
     assert len(first) == 1
     assert second == []
     assert len(db.list_api_key_anomaly_alerts("tenant_2")) == 0
