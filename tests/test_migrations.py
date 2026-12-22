@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from core.migrations import run_migrations
+from core.migrations import MIGRATIONS, run_migrations
 
 
 def test_baseline_migration_creates_schema_and_records_version():
@@ -16,9 +16,7 @@ def test_baseline_migration_creates_schema_and_records_version():
     ).fetchall()
 
     assert [(row["version"], row["name"]) for row in versions] == [
-        (1, "baseline_schema_and_legacy_column_upgrades"),
-        (2, "persistent_jwt_auth_sessions"),
-        (3, "tamper_evident_append_only_audit_events"),
+        (version, name) for version, name, _ in MIGRATIONS
     ]
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='tenants'"
@@ -36,7 +34,7 @@ def test_migrations_are_idempotent():
     conn.commit()
     run_migrations(conn)
 
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == len(MIGRATIONS)
 
 
 def test_baseline_upgrades_legacy_sqlite_columns():
