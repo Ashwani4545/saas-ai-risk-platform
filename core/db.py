@@ -7,6 +7,7 @@ The domain layer keeps tenant predicates explicit on both backends.
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -33,7 +34,12 @@ def _prepare_postgres_schema(schema_sql: str) -> str:
 def _prepare_postgres_sql(query: str) -> str:
     query = query.replace("?", "%s")
     query = query.replace("BEGIN IMMEDIATE", "BEGIN")
-    query = query.replace("ADD COLUMN ", "ADD COLUMN IF NOT EXISTS ")
+    query = re.sub(
+        r"\bADD COLUMN\s+(?!IF\s+NOT\s+EXISTS\b)",
+        "ADD COLUMN IF NOT EXISTS ",
+        query,
+        flags=re.IGNORECASE,
+    )
     query = query.replace("risk_score = MAX(risk_score, %s)", "risk_score = GREATEST(risk_score, %s)")
     return query
 

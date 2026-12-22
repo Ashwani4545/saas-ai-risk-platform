@@ -1,5 +1,6 @@
 """Permission enforcement tests for API-key principals."""
 from fastapi.testclient import TestClient
+from uuid import uuid4
 
 from api.main import app
 from core import db
@@ -150,9 +151,14 @@ def test_api_key_metadata_exposes_expiration_without_secret():
 
 
 def test_admin_can_update_api_key_permissions_and_quota():
-    key = db.create_api_key("tenant_1", permissions=["read"], rate_limit=25)
+    suffix = uuid4().hex[:12]
+    tenant_id = f"key_admin_{suffix}"
+    username = f"key_admin_user_{suffix}"
+    db.create_user(username, "test-password", tenant_id, ["admin"])
+    key = db.create_api_key(tenant_id, permissions=["read"], rate_limit=25)
     fingerprint = db._api_key_fingerprint(db._hash_api_key(key))
-    login = client.post("/auth/login", json={"username": "admin", "password": "admin123"})
+    login = client.post("/auth/login", json={"username": username, "password": "test-password"})
+    assert login.status_code == 200
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     response = client.patch(
         f"/auth/api-keys/{fingerprint}",

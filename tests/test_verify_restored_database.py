@@ -1,29 +1,26 @@
 """Unit tests for read-only restored-database integrity checks."""
 import pytest
+
 from scripts import verify_restored_database as verifier
 
 
+VALID_LEDGER = [
+    {"version": version, "name": name}
+    for version, name in verifier.EXPECTED_MIGRATIONS.items()
+]
+
+
 def test_migration_ledger_accepts_exact_supported_schema():
-    verifier.validate_migration_ledger([
-        {"version": 1, "name": "baseline_schema_and_legacy_column_upgrades"},
-        {"version": 2, "name": "persistent_jwt_auth_sessions"},
-        {"version": 3, "name": "tamper_evident_append_only_audit_events"},
-    ])
+    verifier.validate_migration_ledger(VALID_LEDGER)
 
 
 @pytest.mark.parametrize("rows", [
-    [{"version": 1, "name": "baseline_schema_and_legacy_column_upgrades"}],
+    VALID_LEDGER[:-1],
     [
-        {"version": 1, "name": "baseline_schema_and_legacy_column_upgrades"},
-        {"version": 2, "name": "wrong"},
-        {"version": 3, "name": "tamper_evident_append_only_audit_events"},
+        {**row, "name": "wrong"} if row["version"] == 2 else row
+        for row in VALID_LEDGER
     ],
-    [
-        {"version": 1, "name": "baseline_schema_and_legacy_column_upgrades"},
-        {"version": 2, "name": "persistent_jwt_auth_sessions"},
-        {"version": 3, "name": "tamper_evident_append_only_audit_events"},
-        {"version": 4, "name": "unknown"},
-    ],
+    VALID_LEDGER + [{"version": 99, "name": "unknown"}],
 ])
 def test_migration_ledger_rejects_missing_unknown_or_mismatched_rows(rows):
     with pytest.raises(RuntimeError, match="migration ledger mismatch"):
