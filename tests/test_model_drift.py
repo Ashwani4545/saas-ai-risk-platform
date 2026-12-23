@@ -17,6 +17,18 @@ def test_psi_detects_material_feature_distribution_shift():
     assert population_stability_index(reference, current) >= 0.25
 
 
+def test_psi_detects_shift_from_constant_reference_feature():
+    reference = np.full(100, 700.0)
+    current = np.full(100, 720.0)
+    assert population_stability_index(reference, current) >= 0.25
+
+
+def test_psi_handles_binary_reference_features():
+    reference = np.array([0] * 500 + [1] * 500)
+    current = np.array([1] * 1000)
+    assert population_stability_index(reference, current) >= 0.25
+
+
 def test_psi_rejects_empty_and_non_finite_samples():
     with pytest.raises(ValueError, match="must not be empty"):
         population_stability_index([], [1, 2, 3])
