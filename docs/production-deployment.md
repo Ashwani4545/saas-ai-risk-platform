@@ -46,6 +46,8 @@ Never commit secrets, database dumps, generated API keys, or production model ar
 ## Health, monitoring, and recovery
 
 - Compare a trusted training baseline with a recent production feature snapshot using `python scripts/check_feature_drift.py --reference baseline.parquet --current recent.parquet`. The script reports population stability index (PSI) by model feature and exits with status 2 when any feature reaches the high-drift band (PSI >= 0.25). Treat this as a screening signal: confirm data quality and model performance with labeled outcomes before retraining.
+- Run the comparison from a scheduled job after exporting a privacy-reviewed, schema-compatible feature snapshot. Keep the baseline immutable and versioned with the model; retain current snapshots only according to the organization's data-retention policy. Alert on exit status 2 and investigate upstream data changes before retraining. Do not automatically retrain or deploy a model solely because PSI is high.
+- The repository now runs CodeQL security-extended analysis on pull requests, pushes to `main`, and weekly. Dependabot checks Python dependencies and GitHub Actions weekly and opens update pull requests. Review and test updates before merging; these scanners do not replace runtime monitoring or a manual security review.
 - Use `GET /health/live` for process liveness and `GET /health/ready` for database readiness.
 - Scrape `GET /metrics` from the private Prometheus network. Tenant identifiers are intentionally excluded from metric labels to keep cardinality bounded.
 - MLflow tracking data is stored under `/app/data/mlflow.db` for the API and `/mlruns/mlflow.db` for the MLflow service in Compose; retain the mounted data directories.
