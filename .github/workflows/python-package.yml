@@ -109,19 +109,52 @@ jobs:
           python - <<'PY'
           import os
           from core import db
+          from fastapi.testclient import TestClient
+          from api.main import app
 
           suffix = os.environ["RESTORE_SENTINEL_SUFFIX"]
           tenant_id = f"restore_{suffix}"
           username = f"restore_user_{suffix}"
+          password = "ci-only-recovery-test-password"
+
           restored_user = db.get_user(username)
           assert restored_user is not None, "sentinel user was not restored"
           assert restored_user["tenant_id"] == tenant_id, "restored user tenant does not match"
+
+          # Exercise the real application lifecycle, readiness probe, authentication,
+          # persisted session lookup, and tenant-scoped API response on the restored DB.
+          with TestClient(app) as client:
+              ready = client.get("/health/ready")
+              assert ready.status_code == 200, f"restored API is not ready: {ready.text}"
+              login = client.post(
+                  "/auth/login",
+                  json={"username": username, "password": password},
+              )
+              assert login.status_code == 200, f"restored user could not authenticate: {login.text}"
+              token = login.json()["access_token"]
+              sessions = client.get(
+                  "/auth/sessions",
+                  headers={"Authorization": f"Bearer {token}"},
+              )
+              assert sessions.status_code == 200, f"restored session API failed: {sessions.text}"
+              assert any(item["is_current"] for item in sessions.json()["sessions"]), (
+                  "authenticated restored session was not returned by the API"
+              )
+
           integrity = db.verify_security_audit_chain(tenant_id)
           assert integrity["valid"] is True, f"restored audit chain is invalid: {integrity}"
-          assert integrity["checked_events"] == 1, f"unexpected restored audit event count: {integrity}"
+          assert integrity["checked_events"] >= 3, (
+              f"expected sentinel plus login/session audit events: {integrity}"
+          )
           events = db.get_security_audit_events(tenant_id)
-          assert events[0]["action"] == "backup.restore.sentinel"
-          print("Recovery verification passed: sentinel user, tenant, and audit chain restored.")
+          actions = {event["action"] for event in events}
+          assert "backup.restore.sentinel" in actions
+          assert "auth.login.success" in actions
+          assert "auth.session.created" in actions
+          print(
+              "Recovery verification passed: restored tenant data, authenticated API, "
+              "persisted session, readiness, and audit chain."
+          )
           PY
           pytest postgres_tests/ -v
 
