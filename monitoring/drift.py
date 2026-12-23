@@ -23,7 +23,14 @@ def population_stability_index(reference: Iterable[float], current: Iterable[flo
 
     edges = np.unique(np.quantile(reference_values, np.linspace(0, 1, bins + 1)))
     if edges.size == 1:
-        edges = np.array([-np.inf, edges[0], np.inf])
+        # A constant baseline needs a narrow centre band so any material shift
+        # lands outside the reference distribution instead of sharing its bin.
+        tolerance = max(abs(float(edges[0])) * 1e-6, 1e-6)
+        edges = np.array([-np.inf, edges[0] - tolerance, edges[0] + tolerance, np.inf])
+    elif edges.size == 2:
+        # Binary/low-cardinality features collapse most quantile boundaries.
+        midpoint = float(edges[0] + (edges[1] - edges[0]) / 2)
+        edges = np.array([-np.inf, midpoint, np.inf])
     else:
         edges[0] = -np.inf
         edges[-1] = np.inf
