@@ -129,6 +129,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password
+          GRAFANA_ADMIN_PASSWORD: ci-grafana-password
+        run: docker compose config --quiet
       - name: Build production-default image
         run: docker build --tag risk-platform-ci .
       - name: Start API with production-safe configuration
