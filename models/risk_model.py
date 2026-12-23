@@ -12,6 +12,7 @@ different from a coin flip. This version:
 """
 import json
 import os
+import re
 from typing import Dict, Optional
 
 import joblib
@@ -37,8 +38,8 @@ FEATURE_COLUMNS = [
 
 class RiskModel:
     def __init__(self, model_version: str = "model_A", tenant_id: Optional[str] = None):
-        if model_version not in {"model_A", "model_B"}:
-            raise ValueError("model_version must be one of: model_A, model_B")
+        if not isinstance(model_version, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", model_version):
+            raise ValueError("model_version must be 1-64 safe alphanumeric, underscore or hyphen characters")
         self.model_version = model_version
         self.tenant_id = validate_tenant_id(tenant_id) if tenant_id is not None else None
         self.model = None
