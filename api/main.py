@@ -51,7 +51,10 @@ async def lifespan(app: FastAPI):
     get_feature_store()
     get_mlflow_tracker()
     logger.info("SaaS AI Risk Platform ready!")
-    yield
+    try:
+        yield
+    finally:
+        db.close_postgres_pool()
 
 
 app = FastAPI(
