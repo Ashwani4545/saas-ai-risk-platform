@@ -32,6 +32,32 @@ class TestRiskModel:
         assert model1 is model2
 
 
+class TestModelInputValidation:
+    def test_unknown_model_version_is_rejected_before_path_resolution(self):
+        import pytest
+
+        with pytest.raises(ValueError, match="model_version"):
+            RiskModel("../../outside")
+
+    def test_prediction_rejects_wrong_feature_count(self):
+        import numpy as np
+        import pytest
+
+        model = RiskModel("model_A")
+        with pytest.raises(ValueError, match="exactly 8 values"):
+            model.predict(np.ones(7))
+
+    def test_prediction_rejects_non_finite_features(self):
+        import numpy as np
+        import pytest
+
+        model = RiskModel("model_A")
+        features = np.ones(8)
+        features[3] = np.nan
+        with pytest.raises(ValueError, match="finite"):
+            model.predict(features)
+
+
 class TestABTestModels:
     def test_different_models_for_ab(self):
         model_a = RiskModel("model_A").load()
