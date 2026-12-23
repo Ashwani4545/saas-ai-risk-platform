@@ -115,6 +115,16 @@ def _get_postgres_pool():
     return _postgres_pool
 
 
+def close_postgres_pool() -> None:
+    """Close the process-wide PostgreSQL pool during application shutdown."""
+    global _postgres_pool
+    with _pool_lock:
+        pool = _postgres_pool
+        _postgres_pool = None
+        if pool is not None:
+            pool.close()
+
+
 def _connect():
     if _is_postgres():
         pool = _get_postgres_pool()
