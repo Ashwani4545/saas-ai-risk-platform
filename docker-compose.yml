@@ -8,7 +8,7 @@ services:
     env_file:
       - .env
     environment:
-      - MLFLOW_TRACKING_URI=sqlite:///mlflow.db
+      - MLFLOW_TRACKING_URI=sqlite:////app/data/mlflow.db
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
       - RATE_LIMIT_BACKEND=redis
       # Uvicorn trusts forwarded client IP headers only from these proxy addresses.
@@ -119,7 +119,7 @@ services:
     image: ghcr.io/mlflow/mlflow:v2.9.0
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:5000:5000"
-    command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow.db
+    command: mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:////mlruns/mlflow.db --default-artifact-root /mlruns
     volumes:
       - ./mlruns:/mlruns
 

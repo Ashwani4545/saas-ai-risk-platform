@@ -7,7 +7,7 @@ import time
 REQUEST_COUNT = Counter(
     'risk_platform_requests_total',
     'Total number of requests',
-    ['method', 'endpoint', 'tenant_id', 'status']
+    ['method', 'endpoint', 'status']
 )
 
 REQUEST_LATENCY = Histogram(
@@ -21,7 +21,7 @@ REQUEST_LATENCY = Histogram(
 PREDICTIONS_COUNT = Counter(
     'risk_platform_predictions_total',
     'Total number of predictions made',
-    ['model_version', 'tenant_id', 'risk_class']
+    ['model_version', 'risk_class']
 )
 
 PREDICTION_LATENCY = Histogram(
@@ -34,7 +34,7 @@ PREDICTION_LATENCY = Histogram(
 RISK_SCORE = Histogram(
     'risk_platform_risk_score',
     'Distribution of risk scores',
-    ['model_version', 'tenant_id'],
+    ['model_version'],
     buckets=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
 )
 
@@ -131,7 +131,6 @@ def track_request(method: str, endpoint: str):
                 REQUEST_COUNT.labels(
                     method=method,
                     endpoint=endpoint,
-                    tenant_id='unknown',
                     status='success'
                 ).inc()
                 return result
@@ -162,7 +161,6 @@ def record_prediction(
     """Record prediction metrics"""
     PREDICTIONS_COUNT.labels(
         model_version=model_version,
-        tenant_id=tenant_id,
         risk_class=str(risk_class)
     ).inc()
     
@@ -171,8 +169,7 @@ def record_prediction(
     ).observe(latency)
     
     RISK_SCORE.labels(
-        model_version=model_version,
-        tenant_id=tenant_id
+        model_version=model_version
     ).observe(risk_score)
 
 

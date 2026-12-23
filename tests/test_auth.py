@@ -87,6 +87,45 @@ class TestAuthentication:
         assert verify_password("wrong", legacy_hash) is False
 
 
+class TestStrictJWTClaims:
+    def test_legacy_token_without_persisted_session_id_is_rejected(self):
+        import jwt
+        from datetime import datetime, timedelta, timezone
+        from core.config import JWT_SECRET_KEY, JWT_ALGORITHM
+
+        token = jwt.encode(
+            {
+                "sub": "legacy-user",
+                "tenant_id": "tenant_1",
+                "roles": ["user"],
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+            },
+            JWT_SECRET_KEY,
+            algorithm=JWT_ALGORITHM,
+        )
+        with pytest.raises(AuthenticationError):
+            decode_access_token(token)
+
+    def test_token_with_unsafe_tenant_claim_is_rejected(self):
+        import jwt
+        from datetime import datetime, timedelta, timezone
+        from core.config import JWT_SECRET_KEY, JWT_ALGORITHM
+
+        token = jwt.encode(
+            {
+                "sub": "tenant-user",
+                "tenant_id": "../other-tenant",
+                "roles": ["user"],
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+                "jti": "untrusted-session-id",
+            },
+            JWT_SECRET_KEY,
+            algorithm=JWT_ALGORITHM,
+        )
+        with pytest.raises(AuthenticationError, match="claims"):
+            decode_access_token(token)
+
+
 class TestTokenExpiry:
     """Test token expiration"""
     

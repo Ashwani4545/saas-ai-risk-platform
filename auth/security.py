@@ -10,6 +10,7 @@ from fastapi import Request, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
 
 from core import db
+from core.tenancy import validate_tenant_id
 from core.config import (
     JWT_SECRET_KEY, JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES,
     RATE_LIMIT_BACKEND, REDIS_URL,
@@ -56,32 +57,48 @@ def create_access_token(username: str, tenant_id: str, roles: list, expires_delt
 
 def decode_access_token(token: str) -> TokenPayload:
     try:
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            JWT_SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["exp", "sub", "tenant_id", "roles", "jti"]},
+        )
     except jwt.ExpiredSignatureError:
         raise AuthenticationError("Token has expired")
     except jwt.InvalidTokenError:
         raise AuthenticationError("Invalid token")
 
-    # Tokens minted before session tracking was deployed remain valid until expiry.
-    # All newly issued tokens carry a persisted jti and are checked on every request.
-    if payload.get("jti"):
-        try:
-            active = db.is_auth_session_active(
-                payload["jti"], payload.get("sub"), payload.get("tenant_id")
-            )
-        except Exception as exc:
-            # Session state is authoritative; never accept a token when it cannot be checked.
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Authentication session store unavailable",
-                headers={"Retry-After": "5"},
-            ) from exc
-        if not active:
-            raise AuthenticationError("Session has been revoked or is no longer active")
+    if (
+        not isinstance(payload.get("sub"), str)
+        or not payload["sub"].strip()
+        or not isinstance(payload.get("roles"), list)
+        or not all(isinstance(role, str) for role in payload["roles"])
+        or not isinstance(payload.get("jti"), str)
+        or not payload["jti"]
+    ):
+        raise AuthenticationError("Invalid token claims")
+    try:
+        tenant_id = validate_tenant_id(payload.get("tenant_id"))
+    except ValueError as exc:
+        raise AuthenticationError("Invalid token claims") from exc
+
+    # Session state is authoritative; never accept a token when it cannot be checked.
+    try:
+        active = db.is_auth_session_active(
+            payload["jti"], payload["sub"], tenant_id
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication session store unavailable",
+            headers={"Retry-After": "5"},
+        ) from exc
+    if not active:
+        raise AuthenticationError("Session has been revoked or is no longer active")
 
     return TokenPayload(
         sub=payload.get("sub"),
-        tenant_id=payload.get("tenant_id"),
+        tenant_id=tenant_id,
         roles=payload.get("roles", []),
         exp=datetime.fromtimestamp(payload.get("exp"), tz=timezone.utc),
         jti=payload.get("jti"),

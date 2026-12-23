@@ -4,11 +4,11 @@ import hashlib
 import hmac
 from html import escape
 
-from fastapi import FastAPI, Depends, Response, HTTPException, Query, Request
+from fastapi import FastAPI, Depends, Response, HTTPException, Query, Request, Body
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, Field, PositiveInt
+from typing import Optional, List, Dict, Any, Literal
 import re
 import time
 import numpy as np
@@ -51,7 +51,10 @@ async def lifespan(app: FastAPI):
     get_feature_store()
     get_mlflow_tracker()
     logger.info("SaaS AI Risk Platform ready!")
-    yield
+    try:
+        yield
+    finally:
+        db.close_postgres_pool()
 
 
 app = FastAPI(
@@ -87,7 +90,7 @@ async def add_security_response_headers(request, call_next):
 
 
 class PredictRequest(BaseModel):
-    user_id: int
+    user_id: int = Field(ge=1)
     features: Optional[Dict[str, float]] = None
 
 
@@ -118,32 +121,32 @@ class LoginResponse(BaseModel):
 
 
 class SimilarCustomersRequest(BaseModel):
-    customer_id: int
-    k: int = 5
+    customer_id: int = Field(ge=1)
+    k: int = Field(default=5, ge=1, le=100)
 
 
 class ABOutcomeRequest(BaseModel):
-    user_id: int
-    model_version: str
-    outcome: str
+    user_id: int = Field(ge=1)
+    model_version: Literal["model_A", "model_B"]
+    outcome: Literal["conversion", "bounce", "click", "purchase"]
 
 
 class ExplainRequest(BaseModel):
-    customer_id: int
+    customer_id: int = Field(ge=1)
 
 
 class PolicyQuestionRequest(BaseModel):
-    question: str
+    question: str = Field(min_length=1, max_length=2000)
 
 
 class RegisterProductRequest(BaseModel):
-    product_name: str
+    product_name: str = Field(min_length=1, max_length=200)
 
 
 class ScanRequest(BaseModel):
-    serial: str
-    latitude: float
-    longitude: float
+    serial: str = Field(min_length=1, max_length=128)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
 
 
 class ProductAlertStatusRequest(BaseModel):
@@ -619,7 +622,7 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
 
 
 @app.post("/predict/batch")
-async def predict_batch(user_ids: List[int], user: Dict = Depends(require_permission_and_rate_limit("predict"))):
+async def predict_batch(user_ids: List[PositiveInt] = Body(min_length=1, max_length=100), user: Dict = Depends(require_permission_and_rate_limit("predict"))):
     results = []
     for user_id in user_ids:
         body = PredictRequest(user_id=user_id)
