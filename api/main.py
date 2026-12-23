@@ -7,7 +7,7 @@ from html import escape
 from fastapi import FastAPI, Depends, Response, HTTPException, Query, Request, Body
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PositiveInt
 from typing import Optional, List, Dict, Any, Literal
 import re
 import time
@@ -622,7 +622,7 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
 
 
 @app.post("/predict/batch")
-async def predict_batch(user_ids: List[int] = Body(min_length=1, max_length=100), user: Dict = Depends(require_permission_and_rate_limit("predict"))):
+async def predict_batch(user_ids: List[PositiveInt] = Body(min_length=1, max_length=100), user: Dict = Depends(require_permission_and_rate_limit("predict"))):
     results = []
     for user_id in user_ids:
         body = PredictRequest(user_id=user_id)
