@@ -5,6 +5,7 @@ WORKDIR /app
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
     build-essential \
+    curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first for better caching
@@ -23,6 +24,11 @@ RUN python -c "from models.risk_model import train_and_save_models; train_and_sa
 RUN python -c "from core import db; db.init_db()" || true
 RUN python -c "from product_auth.data_generator import generate_and_persist_scan_data; generate_and_persist_scan_data()" || true
 RUN python -c "from product_auth.fraud_model import train_and_save_fraud_model; train_and_save_fraud_model()" || true
+
+# Run the application as an unprivileged user; keep writable runtime directories owned by it.
+RUN useradd --create-home --uid 10001 app \
+    && chown -R app:app /app
+USER app
 
 # Expose ports
 EXPOSE 8000
