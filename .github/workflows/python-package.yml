@@ -155,4 +155,3 @@ jobs:
           curl --fail --silent http://127.0.0.1:18000/health/ready
           curl --fail --silent --dump-header - http://127.0.0.1:18000/health/live | grep -i '^x-content-type-options: nosniff'
           test "$(docker exec risk-platform-ci id -u)" = "10001"
-          docker rm -f risk-platform-ci
