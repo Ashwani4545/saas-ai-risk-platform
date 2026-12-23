@@ -133,7 +133,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-postgres-password
           GRAFANA_ADMIN_PASSWORD: ci-grafana-password
-        run: docker compose config --quiet
+        run: |
+          touch .env
+          docker compose config --quiet
       - name: Build production-default image
         run: docker build --tag risk-platform-ci .
       - name: Start API with production-safe configuration
