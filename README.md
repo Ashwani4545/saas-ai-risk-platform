@@ -1252,3 +1252,7 @@ Set `CORS_ORIGINS` to a comma-separated list of exact browser origins, including
 ### Production operations
 
 See [Production Deployment and Operations](docs/production-deployment.md) for secure image builds, required secrets, model artifact provisioning, network controls, monitoring, and backup/restore release gates.
+
+### Security maintenance
+
+Pull requests and pushes to `main` run CodeQL security-extended analysis; a weekly CodeQL scan and weekly Dependabot updates cover Python dependencies and GitHub Actions. Review scanner findings and dependency-update pull requests before release.
