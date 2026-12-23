@@ -124,3 +124,35 @@ jobs:
           print("Recovery verification passed: sentinel user, tenant, and audit chain restored.")
           PY
           pytest postgres_tests/ -v
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production-default image
+        run: docker build --tag risk-platform-ci .
+      - name: Start API with production-safe configuration
+        run: |
+          docker run --detach --name risk-platform-ci \
+            --publish 127.0.0.1:18000:8000 \
+            --env APP_ENV=production \
+            --env JWT_SECRET_KEY=ci-jwt-secret-that-is-long-enough-for-tests \
+            --env PRODUCT_QR_SIGNING_KEY=ci-product-qr-secret-that-is-long-enough \
+            --env PUBLIC_VERIFICATION_BASE_URL=https://verify.example.test \
+            --env CORS_ORIGINS=https://app.example.test \
+            --env SEED_DEMO_DATA=false \
+            --env KAFKA_ENABLED=false \
+            --env DATABASE_PATH=/tmp/risk-platform-ci.db \
+            --env MLFLOW_TRACKING_URI=sqlite:////tmp/mlflow-ci.db \
+            risk-platform-ci
+          trap 'docker logs risk-platform-ci; docker rm -f risk-platform-ci' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18000/health/ready; then
+              break
+            fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:18000/health/ready
+          curl --fail --silent --dump-header - http://127.0.0.1:18000/health/live | grep -i '^x-content-type-options: nosniff'
+          test "$(docker exec risk-platform-ci id -u)" = "10001"
+          docker rm -f risk-platform-ci
