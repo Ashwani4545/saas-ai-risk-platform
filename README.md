@@ -737,11 +737,11 @@ All metrics are exposed at `GET /metrics` in the standard Prometheus text format
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `risk_platform_requests_total` | Counter | method, endpoint, tenant_id, status | Total HTTP requests |
+| `risk_platform_requests_total` | Counter | method, endpoint, status | Total HTTP requests |
 | `risk_platform_request_latency_seconds` | Histogram | method, endpoint | End-to-end latency |
-| `risk_platform_predictions_total` | Counter | model_version, tenant_id, risk_class | Predictions made |
+| `risk_platform_predictions_total` | Counter | model_version, risk_class | Predictions made |
 | `risk_platform_prediction_latency_seconds` | Histogram | model_version | Model inference time |
-| `risk_platform_risk_score` | Histogram | model_version, tenant_id | Risk score distribution |
+| `risk_platform_risk_score` | Histogram | model_version | Risk score distribution |
 | `risk_platform_ab_test_assignments_total` | Counter | model_version | A/B assignments |
 | `risk_platform_ab_test_outcomes_total` | Counter | model_version, outcome | A/B recorded outcomes |
 | `risk_platform_feature_fetch_latency_seconds` | Histogram | source | Feature retrieval time |
