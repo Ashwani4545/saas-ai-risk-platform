@@ -121,17 +121,18 @@ class TestPredictEndpoint:
 
 class TestRequestValidation:
     def test_batch_prediction_rejects_empty_or_oversized_batches(self):
-        assert client.post("/predict/batch", json=[]).status_code == 422
-        assert client.post("/predict/batch", json=list(range(1, 102))).status_code == 422
+        assert client.post("/predict/batch", json=[], headers=auth_headers()).status_code == 422
+        assert client.post("/predict/batch", json=list(range(1, 102)), headers=auth_headers()).status_code == 422
 
     def test_batch_prediction_rejects_non_positive_customer_ids(self):
-        response = client.post("/predict/batch", json=[1, 0])
+        response = client.post("/predict/batch", json=[1, 0], headers=auth_headers())
         assert response.status_code == 422
 
     def test_scan_rejects_out_of_range_coordinates(self):
         response = client.post(
             "/scan",
             json={"serial": "sample-serial", "latitude": 91, "longitude": 0},
+            headers=auth_headers(),
         )
         assert response.status_code == 422
 
@@ -139,6 +140,7 @@ class TestRequestValidation:
         response = client.post(
             "/ab/outcome",
             json={"user_id": 1, "model_version": "attacker-controlled", "outcome": "unbounded-value"},
+            headers=auth_headers(),
         )
         assert response.status_code == 422
 
