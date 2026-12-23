@@ -119,6 +119,30 @@ class TestPredictEndpoint:
         assert not any(p["customer_id"] == 777 and p["tenant_id"] == "tenant_1" for p in other)
 
 
+class TestRequestValidation:
+    def test_batch_prediction_rejects_empty_or_oversized_batches(self):
+        assert client.post("/predict/batch", json=[]).status_code == 422
+        assert client.post("/predict/batch", json=list(range(1, 102))).status_code == 422
+
+    def test_batch_prediction_rejects_non_positive_customer_ids(self):
+        response = client.post("/predict/batch", json=[1, 0])
+        assert response.status_code == 422
+
+    def test_scan_rejects_out_of_range_coordinates(self):
+        response = client.post(
+            "/scan",
+            json={"serial": "sample-serial", "latitude": 91, "longitude": 0},
+        )
+        assert response.status_code == 422
+
+    def test_ab_outcome_rejects_unbounded_metric_labels(self):
+        response = client.post(
+            "/ab/outcome",
+            json={"user_id": 1, "model_version": "attacker-controlled", "outcome": "unbounded-value"},
+        )
+        assert response.status_code == 422
+
+
 class TestCORSPolicy:
     def test_preflight_uses_development_origin_policy(self):
         response = client.options(
