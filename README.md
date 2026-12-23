@@ -1247,3 +1247,8 @@ The Compose stack binds published service ports to `127.0.0.1` by default, inclu
 ### Browser CORS policy
 
 Set `CORS_ORIGINS` to a comma-separated list of exact browser origins, including scheme and port (for example, `https://app.example.com,https://admin.example.com`). Local development defaults to `*`; production requires explicit HTTPS origins. `CORS_ALLOW_CREDENTIALS` defaults to `false`; enable it only when cookies or other credentialed cross-origin requests are required. Wildcard origins cannot be combined with credentialed CORS. Allowed methods are GET, POST, PUT, PATCH, DELETE, and OPTIONS; allowed headers are Authorization, Content-Type, and X-API-Key.
+
+
+### Production operations
+
+See [Production Deployment and Operations](docs/production-deployment.md) for secure image builds, required secrets, model artifact provisioning, network controls, monitoring, and backup/restore release gates.
