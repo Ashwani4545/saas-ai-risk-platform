@@ -37,6 +37,8 @@ FEATURE_COLUMNS = [
 
 class RiskModel:
     def __init__(self, model_version: str = "model_A", tenant_id: Optional[str] = None):
+        if model_version not in {"model_A", "model_B"}:
+            raise ValueError("model_version must be one of: model_A, model_B")
         self.model_version = model_version
         self.tenant_id = validate_tenant_id(tenant_id) if tenant_id is not None else None
         self.model = None
@@ -56,9 +58,15 @@ class RiskModel:
         return self
 
     def predict(self, feature_vector: np.ndarray) -> Dict:
+        """Predict only from a finite vector matching the trained feature schema."""
+        vector = np.asarray(feature_vector, dtype=float)
+        if vector.ndim != 1 or vector.shape[0] != len(FEATURE_COLUMNS):
+            raise ValueError(f"feature_vector must contain exactly {len(FEATURE_COLUMNS)} values")
+        if not np.isfinite(vector).all():
+            raise ValueError("feature_vector must contain only finite numeric values")
         if self.model is None:
             self.load()
-        proba = self.model.predict_proba(feature_vector.reshape(1, -1))[0]
+        proba = self.model.predict_proba(vector.reshape(1, -1))[0]
         risk_score = float(proba[1])
         return {
             "risk_score": risk_score,
