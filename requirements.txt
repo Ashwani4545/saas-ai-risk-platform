@@ -17,7 +17,7 @@ mlflow>=2.9.0
 faiss-cpu>=1.16.1
 
 # Product authenticity (QR codes)
-qrcode>=7.4.0
+qrcode>=8.3.1
 
 # Messaging
 kafka-python>=2.0.2
