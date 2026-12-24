@@ -77,7 +77,15 @@ class TestTrainingMetrics:
             metrics = json.load(f)
 
         for version in ("model_A", "model_B"):
-            assert 0.5 <= metrics[version]["auc"] <= 1.0, "model should beat random guessing"
+            result = metrics[version]
+            assert 0.5 <= result["auc"] <= 1.0, "model should beat random guessing"
+            assert 0.0 <= result["average_precision"] <= 1.0
+            assert 0.0 <= result["balanced_accuracy"] <= 1.0
+            assert 0.0 <= result["brier_score"] <= 1.0
+            assert result["test_samples"] > 0
+            assert 0.0 <= result["positive_rate"] <= 1.0
+            assert len(result["confusion_matrix"]) == 2
+            assert all(len(row) == 2 for row in result["confusion_matrix"])
 
 
 class TestTenantModelIsolation:
