@@ -11,7 +11,7 @@ pyarrow>=27.0.0
 
 # Machine Learning
 scikit-learn>=1.10.0
-mlflow>=2.9.0
+mlflow>=3.19.0
 
 # Vector store
 faiss-cpu>=1.16.1
