@@ -134,6 +134,47 @@ class TestTenantModelIsolation:
         risk_model.train_and_save_models(training_frame=pd.DataFrame(rows), tenant_id="tenant_1")
         assert ("tenant_1", "model_A") not in risk_model._models
 
+    def test_training_rejects_missing_feature_columns(self):
+        import pandas as pd
+        import pytest
+        from models.risk_model import train_and_save_models
+
+        with pytest.raises(ValueError, match="missing required columns"):
+            train_and_save_models(
+                pd.DataFrame({"risk_label": [0, 1] * 10}),
+                tenant_id="tenant_1",
+            )
+
+    def test_training_rejects_non_finite_features(self):
+        import numpy as np
+        import pandas as pd
+        import pytest
+        from models.risk_model import FEATURE_COLUMNS, train_and_save_models
+
+        rows = []
+        for index in range(20):
+            row = {column: float(index + 1) for column in FEATURE_COLUMNS}
+            row["risk_label"] = index % 2
+            rows.append(row)
+        rows[0]["credit_score"] = np.nan
+
+        with pytest.raises(ValueError, match="finite values"):
+            train_and_save_models(pd.DataFrame(rows), tenant_id="tenant_1")
+
+    def test_training_rejects_non_binary_labels(self):
+        import pandas as pd
+        import pytest
+        from models.risk_model import FEATURE_COLUMNS, train_and_save_models
+
+        rows = []
+        for index in range(20):
+            row = {column: float(index + 1) for column in FEATURE_COLUMNS}
+            row["risk_label"] = 2 if index == 0 else index % 2
+            rows.append(row)
+
+        with pytest.raises(ValueError, match="binary values"):
+            train_and_save_models(pd.DataFrame(rows), tenant_id="tenant_1")
+
     def test_tenant_training_rejects_single_class_data(self):
         import pandas as pd
         import pytest
