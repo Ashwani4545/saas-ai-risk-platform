@@ -13,14 +13,24 @@ different from a coin flip. This version:
 import json
 import os
 import re
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import roc_auc_score, precision_score, recall_score, accuracy_score, f1_score
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    balanced_accuracy_score,
+    brier_score_loss,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 from core.tenancy import validate_tenant_id
 
 MODEL_DIR = "models/trained"
@@ -88,15 +98,25 @@ def get_model(model_version: str = "model_A", tenant_id: Optional[str] = None) -
     return _models[cache_key]
 
 
-def _evaluate(model, X_test, y_test) -> Dict[str, float]:
+def _evaluate(model, X_test, y_test) -> Dict[str, Any]:
+    """Return discrimination, threshold, calibration, and support diagnostics."""
     y_pred = model.predict(X_test)
     y_proba = model.predict_proba(X_test)[:, 1]
+    if len(np.unique(y_test)) != 2:
+        raise ValueError("Evaluation data must contain both risk classes")
+
     return {
         "auc": round(float(roc_auc_score(y_test, y_proba)), 4),
+        "average_precision": round(float(average_precision_score(y_test, y_proba)), 4),
         "accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
+        "balanced_accuracy": round(float(balanced_accuracy_score(y_test, y_pred)), 4),
         "precision": round(float(precision_score(y_test, y_pred, zero_division=0)), 4),
         "recall": round(float(recall_score(y_test, y_pred, zero_division=0)), 4),
         "f1": round(float(f1_score(y_test, y_pred, zero_division=0)), 4),
+        "brier_score": round(float(brier_score_loss(y_test, y_proba)), 4),
+        "test_samples": int(len(y_test)),
+        "positive_rate": round(float(np.mean(y_test)), 4),
+        "confusion_matrix": confusion_matrix(y_test, y_pred, labels=[0, 1]).tolist(),
     }
 
 
