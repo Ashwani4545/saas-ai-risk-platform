@@ -4,11 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
-    groups:
-      python-dependencies:
-        patterns:
-          - "*"
+    # Keep Python packages in separate PRs. Grouping every dependency into
+    # one update can combine incompatible Python-version requirements and
+    # make a single failed install block unrelated security updates.
+    open-pull-requests-limit: 10
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
