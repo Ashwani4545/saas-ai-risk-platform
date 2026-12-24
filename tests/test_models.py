@@ -141,7 +141,7 @@ class TestTenantModelIsolation:
 
         with pytest.raises(ValueError, match="missing required columns"):
             train_and_save_models(
-                pd.DataFrame({"risk_label": [0, 1] * 10}),
+                pd.DataFrame({"tenant_id": ["tenant_1"] * 20, "risk_label": [0, 1] * 10}),
                 tenant_id="tenant_1",
             )
 
@@ -154,6 +154,7 @@ class TestTenantModelIsolation:
         rows = []
         for index in range(20):
             row = {column: float(index + 1) for column in FEATURE_COLUMNS}
+            row["tenant_id"] = "tenant_1"
             row["risk_label"] = index % 2
             rows.append(row)
         rows[0]["credit_score"] = np.nan
@@ -169,6 +170,7 @@ class TestTenantModelIsolation:
         rows = []
         for index in range(20):
             row = {column: float(index + 1) for column in FEATURE_COLUMNS}
+            row["tenant_id"] = "tenant_1"
             row["risk_label"] = 2 if index == 0 else index % 2
             rows.append(row)
 
