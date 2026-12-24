@@ -34,7 +34,7 @@ redis>=5.0.0
 
 # UI
 streamlit>=1.29.0
-requests>=2.31.0
+requests>=2.34.2
 
 # Testing
 pytest>=7.4.0
