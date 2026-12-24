@@ -33,7 +33,7 @@ PyJWT>=2.15.1
 redis>=5.0.0
 
 # UI
-streamlit>=1.29.0
+streamlit>=1.68.0
 requests>=2.34.2
 
 # Testing
