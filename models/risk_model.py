@@ -136,8 +136,23 @@ def train_and_save_models(training_frame: Optional["pd.DataFrame"] = None, tenan
     if training_frame is None or len(training_frame) < 10:
         raise ValueError("At least 10 tenant training rows are required")
 
-    X = training_frame[FEATURE_COLUMNS].values
-    y = training_frame["risk_label"].values
+    required_columns = set(FEATURE_COLUMNS + ["risk_label"])
+    missing_columns = sorted(required_columns.difference(training_frame.columns))
+    if missing_columns:
+        raise ValueError(f"Training data is missing required columns: {', '.join(missing_columns)}")
+
+    try:
+        X = training_frame[FEATURE_COLUMNS].apply(pd.to_numeric, errors="raise").to_numpy(dtype=float)
+        y_values = pd.to_numeric(training_frame["risk_label"], errors="raise").to_numpy(dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Training features and risk_label must be numeric") from exc
+
+    if not np.isfinite(X).all() or not np.isfinite(y_values).all():
+        raise ValueError("Training features and risk_label must contain only finite values")
+    if not np.isin(y_values, [0, 1]).all():
+        raise ValueError("risk_label must contain only binary values 0 or 1")
+
+    y = y_values.astype(int)
     class_counts = pd.Series(y).value_counts()
     if len(class_counts) < 2 or int(class_counts.min()) < 2:
         raise ValueError("Tenant training data must contain at least two examples of each risk class")
