@@ -26,7 +26,7 @@ jobs:
       REQUIRE_S3_OBJECT_LOCK: ${{ vars.REQUIRE_S3_OBJECT_LOCK || 'false' }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate configuration
         shell: bash
