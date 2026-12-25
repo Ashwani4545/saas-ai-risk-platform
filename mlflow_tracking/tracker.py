@@ -5,6 +5,7 @@ import numpy as np
 from typing import Optional, Dict, Any
 from loguru import logger
 import os
+import re
 
 from core.tenancy import validate_tenant_id
 
@@ -166,27 +167,27 @@ class MLflowTracker:
         except Exception as e:
             logger.debug(f"Failed to log A/B experiment: {e}")
     
-    def get_best_model(self, metric: str = "accuracy", tenant_id: str = None) -> Optional[str]:
-        """Get the best model version based on a metric"""
+    def get_best_model(self, tenant_id: str, metric: str = "accuracy") -> Optional[str]:
+        """Get the best model run for one authenticated tenant only."""
+        tenant_id = validate_tenant_id(tenant_id)
+        if not isinstance(metric, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", metric):
+            raise ValueError("metric must be a valid MLflow metric name")
         self._initialize()
         if not self._initialized:
             return None
-        
+
         try:
-            search_args = {
-                "experiment_names": [self.experiment_name],
-                "order_by": [f"metrics.{metric} DESC"],
-                "max_results": 1,
-            }
-            if tenant_id is not None:
-                tenant_id = validate_tenant_id(tenant_id)
-                search_args["filter_string"] = f"tags.tenant_id = '{tenant_id}'"
-            runs = mlflow.search_runs(**search_args)
+            runs = mlflow.search_runs(
+                experiment_names=[self.experiment_name],
+                filter_string=f"tags.tenant_id = '{tenant_id}'",
+                order_by=[f"metrics.{metric} DESC"],
+                max_results=1,
+            )
             if len(runs) > 0:
-                return runs.iloc[0]['run_id']
+                return runs.iloc[0]["run_id"]
             return None
         except Exception as e:
-            logger.error(f"Failed to get best model: {e}")
+            logger.error(f"Failed to get best model for tenant: {e}")
             return None
 
 
