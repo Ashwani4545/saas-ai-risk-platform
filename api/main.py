@@ -123,12 +123,12 @@ class LoginResponse(BaseModel):
 
 
 class SimilarCustomersRequest(BaseModel):
-    customer_id: int = Field(ge=1)
+    customer_id: int = Field(ge=1, strict=True)
     k: int = Field(default=5, ge=1, le=100)
 
 
 class ABOutcomeRequest(BaseModel):
-    user_id: int = Field(ge=1)
+    user_id: int = Field(ge=1, strict=True)
     model_version: Literal["model_A", "model_B"]
     outcome: Literal["conversion", "bounce", "click", "purchase"]
 
