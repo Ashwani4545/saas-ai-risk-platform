@@ -557,7 +557,7 @@ async def update_api_key_anomaly_status(
 
 def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.ndarray:
     feature_store = get_feature_store()
-    if body.features is not None:
+    if body.features:
         defaults = {
             "recency": 10.0,
             "frequency": 5.0,
@@ -621,9 +621,8 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
     tenant_id = user["tenant_id"]
 
     model_version = choose_model(body.user_id, tenant_id=tenant_id)
-    record_ab_assignment(model_version)
-
     feature_vector = _feature_vector_from_request(body, tenant_id)
+    record_ab_assignment(model_version)
     try:
         model = await run_in_threadpool(get_model, model_version, tenant_id=tenant_id)
         result = await run_in_threadpool(model.predict, feature_vector)
