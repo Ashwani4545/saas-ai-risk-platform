@@ -1,10 +1,10 @@
 """FAISS vector store with persistent, thread-safe per-tenant embeddings."""
-import faiss
-import numpy as np
 import os
-import pickle
 import threading
 from typing import List, Optional, Dict, Any
+
+import faiss
+import numpy as np
 
 from core.tenancy import validate_tenant_id
 
@@ -16,7 +16,7 @@ class VectorStore:
 
     def __init__(self, tenant_id: str, dimension: int = 8):
         self.tenant_id = validate_tenant_id(tenant_id)
-        if not isinstance(dimension, int) or dimension <= 0:
+        if isinstance(dimension, bool) or not isinstance(dimension, int) or dimension <= 0:
             raise ValueError("dimension must be a positive integer")
         self.dimension = dimension
         self.index = faiss.IndexFlatL2(dimension)
@@ -25,48 +25,68 @@ class VectorStore:
         self._lock = threading.RLock()
         self._load_if_exists()
 
-    def _paths(self):
-        base = os.path.join(INDEX_ROOT, self.tenant_id)
-        return os.path.join(base, "index.faiss"), os.path.join(base, "id_map.pkl")
+    def _path(self):
+        return os.path.join(INDEX_ROOT, self.tenant_id, "store.npz")
 
     def _load_if_exists(self):
-        index_file, map_file = self._paths()
-        if os.path.exists(index_file) and os.path.exists(map_file):
-            loaded_index = faiss.read_index(index_file)
-            with open(map_file, "rb") as f:
-                data = pickle.load(f)
-            id_map = data.get("id_map")
-            reverse_map = data.get("reverse_map")
-            if loaded_index.d != self.dimension:
-                raise ValueError("Persisted FAISS index dimension does not match configured dimension")
-            if not isinstance(id_map, dict) or not isinstance(reverse_map, dict):
-                raise ValueError("Persisted FAISS ID maps are invalid")
-            if loaded_index.ntotal != len(reverse_map) or len(id_map) != len(reverse_map):
-                raise ValueError("Persisted FAISS index and ID maps are inconsistent")
-            if any(reverse_map.get(index) != customer_id for customer_id, index in id_map.items()):
-                raise ValueError("Persisted FAISS ID maps are inconsistent")
-            self.index = loaded_index
-            self.id_map = id_map
-            self.reverse_map = reverse_map
+        store_file = self._path()
+        if not os.path.exists(store_file):
+            return
+
+        try:
+            with np.load(store_file, allow_pickle=False) as data:
+                loaded_index = faiss.deserialize_index(
+                    np.asarray(data["index"], dtype=np.uint8)
+                )
+                customer_ids = np.asarray(data["customer_ids"], dtype=np.int64)
+                positions = np.asarray(data["positions"], dtype=np.int64)
+        except Exception as exc:
+            raise ValueError("Persisted vector store is invalid or unreadable") from exc
+
+        if loaded_index.d != self.dimension:
+            raise ValueError("Persisted FAISS index dimension does not match configured dimension")
+        if customer_ids.ndim != 1 or positions.ndim != 1 or customer_ids.shape != positions.shape:
+            raise ValueError("Persisted FAISS ID maps are invalid")
+        if loaded_index.ntotal != len(customer_ids):
+            raise ValueError("Persisted FAISS index and ID maps are inconsistent")
+        if len(set(customer_ids.tolist())) != len(customer_ids):
+            raise ValueError("Persisted FAISS customer IDs are not unique")
+        if sorted(positions.tolist()) != list(range(loaded_index.ntotal)):
+            raise ValueError("Persisted FAISS positions are inconsistent")
+
+        self.index = loaded_index
+        self.id_map = {
+            int(customer_id): int(position)
+            for customer_id, position in zip(customer_ids, positions)
+        }
+        self.reverse_map = {
+            int(position): int(customer_id)
+            for customer_id, position in zip(customer_ids, positions)
+        }
 
     def save(self):
-        """Atomically replace the tenant's index and map files."""
+        """Atomically persist the FAISS index and ID map as one non-pickle file."""
         with self._lock:
-            index_file, map_file = self._paths()
-            os.makedirs(os.path.dirname(index_file), exist_ok=True)
-            index_tmp, map_tmp = index_file + ".tmp", map_file + ".tmp"
+            store_file = self._path()
+            os.makedirs(os.path.dirname(store_file), exist_ok=True)
+            temporary = store_file + ".tmp"
+            ordered = sorted(self.reverse_map.items())
+            customer_ids = np.asarray([customer_id for _, customer_id in ordered], dtype=np.int64)
+            positions = np.asarray([position for position, _ in ordered], dtype=np.int64)
             try:
-                faiss.write_index(self.index, index_tmp)
-                with open(map_tmp, "wb") as f:
-                    pickle.dump({"id_map": self.id_map, "reverse_map": self.reverse_map}, f)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(index_tmp, index_file)
-                os.replace(map_tmp, map_file)
+                with open(temporary, "wb") as output:
+                    np.savez_compressed(
+                        output,
+                        index=faiss.serialize_index(self.index),
+                        customer_ids=customer_ids,
+                        positions=positions,
+                    )
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, store_file)
             finally:
-                for temporary in (index_tmp, map_tmp):
-                    if os.path.exists(temporary):
-                        os.remove(temporary)
+                if os.path.exists(temporary):
+                    os.remove(temporary)
 
     def add_customer_embedding(self, customer_id: int, embedding: np.ndarray) -> int:
         """Insert or replace a customer's vector and persist it immediately."""
