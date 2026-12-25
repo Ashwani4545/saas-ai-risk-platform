@@ -106,7 +106,7 @@ class LoginRequest(BaseModel):
     password: str
 
 class APIKeyCreateRequest(BaseModel):
-    permissions: List[str] = ["read", "predict"]
+    permissions: List[str] = Field(default_factory=lambda: ["read", "predict"])
     rate_limit_per_minute: int = Field(default=1000, ge=1, le=100000)
     expires_in_days: int = Field(default=90, ge=1, le=365)
 
