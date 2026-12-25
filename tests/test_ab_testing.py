@@ -45,6 +45,7 @@ class TestABEngine:
         }
         assert assignments == {"model_A", "model_B"}
         assert choose_model(42, tenant_id="tenant_1") == choose_model(42, tenant_id="tenant_1")
+        assert choose_model(1, tenant_id="tenant_1") != choose_model(1, tenant_id="tenant_2")
 
     def test_choose_model_does_not_mutate_global_random_state(self):
         import random
