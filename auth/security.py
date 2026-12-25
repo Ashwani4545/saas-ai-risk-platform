@@ -2,6 +2,7 @@
 import hashlib
 import time
 import secrets
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 
@@ -140,10 +141,34 @@ async def get_current_user(
     """Resolve a principal from a JWT or a persisted API key."""
     if credentials:
         token_data = decode_access_token(credentials.credentials)
+        # JWT claims are signed snapshots, not the live authorization source.
+        # Re-read the account on every request so deactivation, tenant changes,
+        # and role changes take effect immediately rather than at token expiry.
+        try:
+            account = db.get_user(token_data.sub)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication account store unavailable",
+                headers={"Retry-After": "5"},
+            ) from exc
+        if (
+            not account
+            or not account.get("is_active")
+            or account.get("tenant_id") != token_data.tenant_id
+        ):
+            raise AuthenticationError("Account is inactive or no longer available")
+        stored_roles = account.get("roles", [])
+        if isinstance(stored_roles, str):
+            current_roles = [role.strip() for role in stored_roles.split(",") if role.strip()]
+        elif isinstance(stored_roles, list) and all(isinstance(role, str) for role in stored_roles):
+            current_roles = stored_roles
+        else:
+            raise AuthenticationError("Invalid account authorization state")
         return {
             "username": token_data.sub,
             "tenant_id": token_data.tenant_id,
-            "roles": token_data.roles,
+            "roles": current_roles,
             "auth_method": "jwt",
             "session_id": token_data.jti,
         }
@@ -218,6 +243,7 @@ class RateLimiter:
         self.redis_url = redis_url
         self._redis = redis_client
         self._requests: Dict[str, list] = {}
+        self._memory_lock = threading.Lock()
         self._window_seconds: Dict[str, int] = {}
         self._last_cleanup = time.monotonic()
 
@@ -252,25 +278,27 @@ class RateLimiter:
             count = self._get_redis().eval(self._REDIS_SCRIPT, 1, redis_key, window_seconds + 1)
             return int(count) <= limit
 
-        now = datetime.now(timezone.utc)
-        self._window_seconds[key] = window_seconds
-        bucket = self._requests.setdefault(key, [])
-        window_start = now - timedelta(seconds=window_seconds)
-        bucket[:] = [timestamp for timestamp in bucket if timestamp > window_start]
-
-        # Sweep expired identities at most once per minute; normal requests only
-        # pay the inexpensive monotonic-clock check.
-        monotonic_now = time.monotonic()
-        if monotonic_now - self._last_cleanup >= 60:
-            self._cleanup_expired_memory_keys(now)
-            self._last_cleanup = monotonic_now
+        # Protect the in-process sliding window: concurrent worker threads must
+        # not both observe the same remaining quota and exceed the configured limit.
+        with self._memory_lock:
+            now = datetime.now(timezone.utc)
             self._window_seconds[key] = window_seconds
             bucket = self._requests.setdefault(key, [])
+            window_start = now - timedelta(seconds=window_seconds)
+            bucket[:] = [timestamp for timestamp in bucket if timestamp > window_start]
 
-        if len(bucket) >= limit:
-            return False
-        bucket.append(now)
-        return True
+            # Sweep expired identities at most once per minute.
+            monotonic_now = time.monotonic()
+            if monotonic_now - self._last_cleanup >= 60:
+                self._cleanup_expired_memory_keys(now)
+                self._last_cleanup = monotonic_now
+                self._window_seconds[key] = window_seconds
+                bucket = self._requests.setdefault(key, [])
+
+            if len(bucket) >= limit:
+                return False
+            bucket.append(now)
+            return True
 
 
 rate_limiter = RateLimiter(backend=RATE_LIMIT_BACKEND, redis_url=REDIS_URL)

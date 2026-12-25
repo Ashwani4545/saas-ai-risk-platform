@@ -102,15 +102,16 @@ class KafkaEventProducer:
         }
         self._enqueue("risk-predictions", event, key=f"{tenant_id}-{customer_id}")
 
-    def send_ab_result_event(self, user_id: int, model_version: str, outcome: str):
+    def send_ab_result_event(self, tenant_id: str, user_id: int, model_version: str, outcome: str):
         event = {
             "event_type": "ab_result",
+            "tenant_id": tenant_id,
             "user_id": user_id,
             "model_version": model_version,
             "outcome": outcome,
             "timestamp": self._get_timestamp(),
         }
-        self._enqueue("ab-testing-results", event, key=str(user_id))
+        self._enqueue("ab-testing-results", event, key=f"{tenant_id}-{user_id}")
 
     @staticmethod
     def _get_timestamp() -> str:

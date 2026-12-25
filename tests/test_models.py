@@ -196,3 +196,33 @@ class TestTenantModelIsolation:
         } for _ in range(20)]
         with pytest.raises(ValueError, match="two examples of each risk class"):
             train_and_save_models(pd.DataFrame(rows), tenant_id="tenant_1")
+
+
+class TestBoundedTenantModelCache:
+    def test_model_cache_evicts_least_recently_used_tenant(self, monkeypatch):
+        import models.risk_model as risk_model
+
+        class DummyModel:
+            def __init__(self, model_version, tenant_id):
+                self.model_version = model_version
+                self.tenant_id = tenant_id
+
+            def load(self):
+                return self
+
+        monkeypatch.setattr(risk_model, "RiskModel", DummyModel)
+        monkeypatch.setattr(risk_model, "MODEL_CACHE_MAX_SIZE", 2)
+        with risk_model._models_lock:
+            risk_model._models.clear()
+
+        first = risk_model.get_model("model_A", "tenant_1")
+        risk_model.get_model("model_A", "tenant_2")
+        assert risk_model.get_model("model_A", "tenant_1") is first
+        risk_model.get_model("model_A", "tenant_3")
+
+        assert len(risk_model._models) == 2
+        assert ("tenant_1", "model_A") in risk_model._models
+        assert ("tenant_2", "model_A") not in risk_model._models
+        assert ("tenant_3", "model_A") in risk_model._models
+        with risk_model._models_lock:
+            risk_model._models.clear()

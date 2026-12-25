@@ -219,6 +219,10 @@ if __name__ == "__main__":
 
 class TestActiveSessionManagement:
     def _token(self, username="session-manager", tenant_id="tenant_1"):
+        from core import db
+
+        if db.get_user(username) is None:
+            db.create_user(username, "session-test-password", tenant_id, ["user"])
         return create_access_token(username, tenant_id, ["user"])
 
     def test_list_active_sessions_is_scoped_and_marks_current(self):
@@ -286,3 +290,56 @@ class TestActiveSessionManagement:
         from api.main import app
         response = TestClient(app).get("/auth/sessions", headers={"X-API-Key": "demo-api-key-tenant1"})
         assert response.status_code == 400
+
+
+
+class TestLiveJWTAuthorization:
+    def test_role_changes_take_effect_without_reissuing_token(self):
+        from uuid import uuid4
+        from fastapi.testclient import TestClient
+        from api.main import app
+        from core import db
+
+        suffix = uuid4().hex[:12]
+        username = f"live-role-{suffix}"
+        tenant_id = f"live_role_{suffix}"
+        db.create_user(username, "live-role-password", tenant_id, ["user"])
+        login = TestClient(app).post(
+            "/auth/login",
+            json={"username": username, "password": "live-role-password"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        with db.get_conn() as conn:
+            conn.execute("UPDATE users SET roles = ? WHERE username = ?", ("admin", username))
+        promoted = TestClient(app).get("/auth/api-keys", headers=headers)
+        assert promoted.status_code == 200
+
+        with db.get_conn() as conn:
+            conn.execute("UPDATE users SET roles = ? WHERE username = ?", ("user", username))
+        demoted = TestClient(app).get("/auth/api-keys", headers=headers)
+        assert demoted.status_code == 403
+
+    def test_deactivated_account_cannot_use_existing_token(self):
+        from uuid import uuid4
+        from fastapi.testclient import TestClient
+        from api.main import app
+        from core import db
+
+        suffix = uuid4().hex[:12]
+        username = f"live-disabled-{suffix}"
+        tenant_id = f"live_disabled_{suffix}"
+        db.create_user(username, "disabled-password", tenant_id, ["user"])
+        client = TestClient(app)
+        login = client.post(
+            "/auth/login",
+            json={"username": username, "password": "disabled-password"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        with db.get_conn() as conn:
+            conn.execute("UPDATE users SET is_active = 0 WHERE username = ?", (username,))
+        response = client.get("/ab/stats", headers=headers)
+        assert response.status_code == 401

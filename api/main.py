@@ -6,6 +6,7 @@ from html import escape
 
 from fastapi import FastAPI, Depends, Response, HTTPException, Query, Request, Body
 from fastapi.responses import HTMLResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, PositiveInt
 from typing import Optional, List, Dict, Any, Literal
@@ -14,7 +15,7 @@ import time
 import numpy as np
 from loguru import logger
 
-from ab_testing.ab_engine import choose_model, log_ab_result
+from ab_testing.ab_engine import choose_model, get_ab_results_path, log_ab_result
 from models.risk_model import get_model, train_and_save_models
 from feature_store.feature_service import get_feature_store, FEATURE_COLUMNS
 from vector_store.faiss_store import get_vector_store
@@ -90,8 +91,9 @@ async def add_security_response_headers(request, call_next):
 
 
 class PredictRequest(BaseModel):
-    user_id: int = Field(ge=1)
-    features: Optional[Dict[str, float]] = None
+    user_id: int = Field(ge=1, strict=True)
+    # Validate values ourselves so booleans, NaN/Infinity, and unknown feature names are rejected explicitly.
+    features: Optional[Dict[str, Any]] = None
 
 
 class PredictResponse(BaseModel):
@@ -104,7 +106,7 @@ class LoginRequest(BaseModel):
     password: str
 
 class APIKeyCreateRequest(BaseModel):
-    permissions: List[str] = ["read", "predict"]
+    permissions: List[str] = Field(default_factory=lambda: ["read", "predict"])
     rate_limit_per_minute: int = Field(default=1000, ge=1, le=100000)
     expires_in_days: int = Field(default=90, ge=1, le=365)
 
@@ -121,12 +123,12 @@ class LoginResponse(BaseModel):
 
 
 class SimilarCustomersRequest(BaseModel):
-    customer_id: int = Field(ge=1)
+    customer_id: int = Field(ge=1, strict=True)
     k: int = Field(default=5, ge=1, le=100)
 
 
 class ABOutcomeRequest(BaseModel):
-    user_id: int = Field(ge=1)
+    user_id: int = Field(ge=1, strict=True)
     model_version: Literal["model_A", "model_B"]
     outcome: Literal["conversion", "bounce", "click", "purchase"]
 
@@ -567,7 +569,48 @@ def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.nda
             "num_disputes": 0,
             "credit_score": 700.0,
         }
-        return np.array([body.features.get(col, defaults[col]) for col in FEATURE_COLUMNS])
+        unknown = set(body.features) - set(FEATURE_COLUMNS)
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown feature names: {', '.join(sorted(unknown))}",
+            )
+
+        values = {}
+        for name, raw_value in body.features.items():
+            if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Feature {name} must be a finite numeric value",
+                )
+            value = float(raw_value)
+            if not np.isfinite(value):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Feature {name} must be a finite numeric value",
+                )
+            values[name] = value
+
+        non_negative = {
+            "recency", "frequency", "monetary", "account_age_days",
+            "num_transactions", "avg_transaction_amount", "num_disputes",
+        }
+        for name in non_negative.intersection(values):
+            if values[name] < 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Feature {name} must be greater than or equal to zero",
+                )
+        if "credit_score" in values and not 300 <= values["credit_score"] <= 850:
+            raise HTTPException(
+                status_code=422,
+                detail="Feature credit_score must be between 300 and 850",
+            )
+
+        return np.asarray(
+            [values.get(column, defaults[column]) for column in FEATURE_COLUMNS],
+            dtype=float,
+        )
     return feature_store.get_feature_vector(body.user_id, tenant_id)
 
 
@@ -578,13 +621,12 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
     start_time = time.time()
     tenant_id = user["tenant_id"]
 
-    model_version = choose_model(body.user_id)
-    record_ab_assignment(model_version)
-
+    model_version = choose_model(body.user_id, tenant_id=tenant_id)
     feature_vector = _feature_vector_from_request(body, tenant_id)
+    record_ab_assignment(model_version)
     try:
-        model = get_model(model_version, tenant_id=tenant_id)
-        result = model.predict(feature_vector)
+        model = await run_in_threadpool(get_model, model_version, tenant_id=tenant_id)
+        result = await run_in_threadpool(model.predict, feature_vector)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="A model has not been trained for this tenant. Train a tenant model first.")
     except Exception as exc:
@@ -598,7 +640,9 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
     db.record_prediction(tenant_id, body.user_id, model_version, risk_score, risk_class)
 
     vector_store = get_vector_store(tenant_id)
-    vector_store.add_customer_embedding(body.user_id, feature_vector.astype("float32"))
+    await run_in_threadpool(
+        vector_store.add_customer_embedding, body.user_id, feature_vector.astype("float32")
+    )
 
     get_kafka_producer().send_prediction_event(
         tenant_id=tenant_id,
@@ -608,8 +652,11 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
         risk_class=risk_class,
     )
 
-    get_mlflow_tracker().log_ab_experiment(user_id=body.user_id, model_version=model_version, risk_score=risk_score)
-    log_ab_result(body.user_id, model_version, "prediction")
+    get_mlflow_tracker().log_ab_experiment(
+        user_id=body.user_id, model_version=model_version,
+        risk_score=risk_score, tenant_id=tenant_id,
+    )
+    log_ab_result(body.user_id, model_version, "prediction", tenant_id=tenant_id)
 
     prediction = {
         "model_version": model_version,
@@ -638,9 +685,12 @@ async def find_similar_customers(request: SimilarCustomersRequest, user: Dict = 
     vector_store = get_vector_store(tenant_id)
 
     feature_vector = feature_store.get_feature_vector(request.customer_id, tenant_id)
-    vector_store.add_customer_embedding(request.customer_id, feature_vector.astype("float32"))
+    await run_in_threadpool(
+        vector_store.add_customer_embedding, request.customer_id, feature_vector.astype("float32")
+    )
 
-    similar = vector_store.search_similar_customers(
+    similar = await run_in_threadpool(
+        vector_store.search_similar_customers,
         query_embedding=feature_vector.astype("float32"),
         k=request.k,
         exclude_customer_id=request.customer_id,
@@ -651,9 +701,10 @@ async def find_similar_customers(request: SimilarCustomersRequest, user: Dict = 
 @app.post("/ab/outcome")
 async def record_ab_test_outcome(request: ABOutcomeRequest, user: Dict = Depends(require_permission_and_rate_limit("write"))):
     record_ab_outcome(request.model_version, request.outcome)
-    log_ab_result(request.user_id, request.model_version, request.outcome)
+    log_ab_result(request.user_id, request.model_version, request.outcome, tenant_id=user["tenant_id"])
     get_kafka_producer().send_ab_result_event(
-        user_id=request.user_id, model_version=request.model_version, outcome=request.outcome
+        tenant_id=user["tenant_id"], user_id=request.user_id,
+        model_version=request.model_version, outcome=request.outcome
     )
     return {"status": "recorded"}
 
@@ -663,7 +714,7 @@ async def get_ab_stats(user: Dict = Depends(require_permission_and_rate_limit("r
     import pandas as pd
 
     try:
-        df = pd.read_csv("data/ab_results.csv", names=["user_id", "model", "outcome"])
+        df = pd.read_csv(get_ab_results_path(user["tenant_id"]), names=["user_id", "model", "outcome"])
         stats = df.groupby("model").agg(
             total=("user_id", "count"),
             conversions=("outcome", lambda x: (x == "conversion").sum()),
@@ -697,10 +748,10 @@ async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(re
     features = feature_store.get_features(request.customer_id, tenant_id)
     feature_vector = feature_store.get_feature_vector(request.customer_id, tenant_id)
 
-    model_version = choose_model(request.customer_id)
+    model_version = choose_model(request.customer_id, tenant_id=tenant_id)
     try:
-        model = get_model(model_version, tenant_id=tenant_id)
-        prediction = model.predict(feature_vector)
+        model = await run_in_threadpool(get_model, model_version, tenant_id=tenant_id)
+        prediction = await run_in_threadpool(model.predict, feature_vector)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="A model has not been trained for this tenant. Train a tenant model first.")
     except Exception as exc:
