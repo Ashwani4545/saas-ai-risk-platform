@@ -94,6 +94,48 @@ class TestPredictEndpoint:
         assert response.status_code == 200
         assert 0 <= response.json()["data"]["risk_score"] <= 1
 
+    def test_predict_rejects_unknown_feature_names(self):
+        response = client.post(
+            "/predict",
+            json={"user_id": 3, "features": {"recency": 5, "unexpected": 1}},
+            headers=auth_headers(),
+        )
+        assert response.status_code == 422
+        assert "Unknown feature names" in response.json()["detail"]
+
+    def test_predict_rejects_non_finite_feature_values(self):
+        for value in [float("nan"), float("inf"), float("-inf")]:
+            response = client.post(
+                "/predict",
+                json={"user_id": 3, "features": {"recency": value}},
+                headers=auth_headers(),
+            )
+            assert response.status_code == 422
+
+    def test_predict_rejects_negative_feature_values(self):
+        response = client.post(
+            "/predict",
+            json={"user_id": 3, "features": {"num_disputes": -1}},
+            headers=auth_headers(),
+        )
+        assert response.status_code == 422
+
+    def test_predict_rejects_out_of_range_credit_score(self):
+        response = client.post(
+            "/predict",
+            json={"user_id": 3, "features": {"credit_score": 999}},
+            headers=auth_headers(),
+        )
+        assert response.status_code == 422
+
+    def test_predict_rejects_boolean_feature_values(self):
+        response = client.post(
+            "/predict",
+            json={"user_id": 3, "features": {"frequency": True}},
+            headers=auth_headers(),
+        )
+        assert response.status_code == 422
+
     def test_predict_deterministic_ab(self):
         versions = set()
         for _ in range(3):
