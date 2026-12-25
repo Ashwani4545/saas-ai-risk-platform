@@ -92,7 +92,7 @@ async def add_security_response_headers(request, call_next):
 
 class PredictRequest(BaseModel):
     user_id: int = Field(ge=1)
-    features: Optional[Dict[str, float]] = None
+    # Validate values ourselves so booleans, NaN/Infinity, and unknown feature names are rejected explicitly.\n    features: Optional[Dict[str, Any]] = None
 
 
 class PredictResponse(BaseModel):
@@ -557,7 +557,7 @@ async def update_api_key_anomaly_status(
 
 def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.ndarray:
     feature_store = get_feature_store()
-    if body.features:
+    if body.features is not None:
         defaults = {
             "recency": 10.0,
             "frequency": 5.0,
@@ -568,7 +568,48 @@ def _feature_vector_from_request(body: PredictRequest, tenant_id: str) -> np.nda
             "num_disputes": 0,
             "credit_score": 700.0,
         }
-        return np.array([body.features.get(col, defaults[col]) for col in FEATURE_COLUMNS])
+        unknown = set(body.features) - set(FEATURE_COLUMNS)
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown feature names: {', '.join(sorted(unknown))}",
+            )
+
+        values = {}
+        for name, raw_value in body.features.items():
+            if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Feature {name} must be a finite numeric value",
+                )
+            value = float(raw_value)
+            if not np.isfinite(value):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Feature {name} must be a finite numeric value",
+                )
+            values[name] = value
+
+        non_negative = {
+            "recency", "frequency", "monetary", "account_age_days",
+            "num_transactions", "avg_transaction_amount", "num_disputes",
+        }
+        for name in non_negative.intersection(values):
+            if values[name] < 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Feature {name} must be greater than or equal to zero",
+                )
+        if "credit_score" in values and not 300 <= values["credit_score"] <= 850:
+            raise HTTPException(
+                status_code=422,
+                detail="Feature credit_score must be between 300 and 850",
+            )
+
+        return np.asarray(
+            [values.get(column, defaults[column]) for column in FEATURE_COLUMNS],
+            dtype=float,
+        )
     return feature_store.get_feature_vector(body.user_id, tenant_id)
 
 
