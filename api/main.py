@@ -6,6 +6,7 @@ from html import escape
 
 from fastapi import FastAPI, Depends, Response, HTTPException, Query, Request, Body
 from fastapi.responses import HTMLResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, PositiveInt
 from typing import Optional, List, Dict, Any, Literal
@@ -583,8 +584,8 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
 
     feature_vector = _feature_vector_from_request(body, tenant_id)
     try:
-        model = get_model(model_version, tenant_id=tenant_id)
-        result = model.predict(feature_vector)
+        model = await run_in_threadpool(get_model, model_version, tenant_id=tenant_id)
+        result = await run_in_threadpool(model.predict, feature_vector)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="A model has not been trained for this tenant. Train a tenant model first.")
     except Exception as exc:
@@ -598,7 +599,9 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
     db.record_prediction(tenant_id, body.user_id, model_version, risk_score, risk_class)
 
     vector_store = get_vector_store(tenant_id)
-    vector_store.add_customer_embedding(body.user_id, feature_vector.astype("float32"))
+    await run_in_threadpool(
+        vector_store.add_customer_embedding, body.user_id, feature_vector.astype("float32")
+    )
 
     get_kafka_producer().send_prediction_event(
         tenant_id=tenant_id,
@@ -641,9 +644,12 @@ async def find_similar_customers(request: SimilarCustomersRequest, user: Dict = 
     vector_store = get_vector_store(tenant_id)
 
     feature_vector = feature_store.get_feature_vector(request.customer_id, tenant_id)
-    vector_store.add_customer_embedding(request.customer_id, feature_vector.astype("float32"))
+    await run_in_threadpool(
+        vector_store.add_customer_embedding, request.customer_id, feature_vector.astype("float32")
+    )
 
-    similar = vector_store.search_similar_customers(
+    similar = await run_in_threadpool(
+        vector_store.search_similar_customers,
         query_embedding=feature_vector.astype("float32"),
         k=request.k,
         exclude_customer_id=request.customer_id,
@@ -703,8 +709,8 @@ async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(re
 
     model_version = choose_model(request.customer_id, tenant_id=tenant_id)
     try:
-        model = get_model(model_version, tenant_id=tenant_id)
-        prediction = model.predict(feature_vector)
+        model = await run_in_threadpool(get_model, model_version, tenant_id=tenant_id)
+        prediction = await run_in_threadpool(model.predict, feature_vector)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="A model has not been trained for this tenant. Train a tenant model first.")
     except Exception as exc:
