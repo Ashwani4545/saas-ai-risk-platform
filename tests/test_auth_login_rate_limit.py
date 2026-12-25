@@ -241,3 +241,22 @@ def test_successful_login_audits_session_creation_without_token_material(monkeyp
         "auth.login.success", "auth.session.created"
     ]
     assert response.json()["access_token"] not in str(events)
+
+
+
+def test_memory_rate_limiter_enforces_quota_under_concurrent_requests():
+    from concurrent.futures import ThreadPoolExecutor
+    from auth.security import RateLimiter
+
+    limiter = RateLimiter(backend="memory")
+    with ThreadPoolExecutor(max_workers=32) as executor:
+        results = list(
+            executor.map(
+                lambda _: limiter.check_rate_limit(
+                    "concurrent-client", limit=15, window_seconds=60
+                ),
+                range(200),
+            )
+        )
+
+    assert sum(results) == 15
