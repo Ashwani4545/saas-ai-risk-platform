@@ -55,3 +55,39 @@ def test_ab_experiment_rejects_invalid_tenant_before_logging(monkeypatch):
         )
 
     initialize.assert_not_called()
+
+
+
+def test_get_best_model_always_filters_by_validated_tenant(monkeypatch):
+    tracker = MLflowTracker()
+    monkeypatch.setattr(tracker, "_initialize", lambda: setattr(tracker, "_initialized", True))
+    expected = MagicMock()
+    expected.__len__.return_value = 1
+    expected.iloc.__getitem__.return_value = {"run_id": "tenant-run"}
+    search = MagicMock(return_value=expected)
+    monkeypatch.setattr(tracker_module.mlflow, "search_runs", search)
+
+    result = tracker.get_best_model(tenant_id="tenant_blue", metric="accuracy")
+
+    assert result == "tenant-run"
+    search.assert_called_once_with(
+        experiment_names=[tracker.experiment_name],
+        filter_string="tags.tenant_id = 'tenant_blue'",
+        order_by=["metrics.accuracy DESC"],
+        max_results=1,
+    )
+
+
+def test_get_best_model_rejects_missing_or_invalid_tenant_and_metric(monkeypatch):
+    tracker = MLflowTracker()
+    initialize = MagicMock()
+    monkeypatch.setattr(tracker, "_initialize", initialize)
+
+    with pytest.raises(TypeError):
+        tracker.get_best_model()
+    with pytest.raises(ValueError, match="tenant_id"):
+        tracker.get_best_model(tenant_id="../other-tenant")
+    with pytest.raises(ValueError, match="metric"):
+        tracker.get_best_model(tenant_id="tenant_blue", metric="accuracy DESC")
+
+    initialize.assert_not_called()
