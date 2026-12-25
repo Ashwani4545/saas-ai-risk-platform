@@ -1,6 +1,8 @@
 """Tests for the API endpoints"""
 from fastapi.testclient import TestClient
 
+import pytest
+
 from api.main import app
 
 client = TestClient(app)
@@ -168,6 +170,34 @@ class TestRequestValidation:
 
     def test_batch_prediction_rejects_non_positive_customer_ids(self):
         response = client.post("/predict/batch", json=[1, 0], headers=auth_headers())
+        assert response.status_code == 422
+
+    @pytest.mark.parametrize(
+        "features",
+        [
+            {"unexpected_feature": 1.0},
+            {"recency": float("nan")},
+            {"frequency": float("inf")},
+            {"monetary": -1.0},
+            {"credit_score": 900.0},
+            {"num_disputes": True},
+            {"frequency": "five"},
+        ],
+    )
+    def test_predict_rejects_invalid_caller_supplied_features(self, features):
+        response = client.post(
+            "/predict",
+            json={"user_id": 1, "features": features},
+            headers=auth_headers(),
+        )
+        assert response.status_code == 422
+
+    def test_predict_rejects_boolean_customer_id(self):
+        response = client.post(
+            "/predict",
+            json={"user_id": True},
+            headers=auth_headers(),
+        )
         assert response.status_code == 422
 
     def test_scan_rejects_out_of_range_coordinates(self):
