@@ -608,7 +608,10 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
         risk_class=risk_class,
     )
 
-    get_mlflow_tracker().log_ab_experiment(user_id=body.user_id, model_version=model_version, risk_score=risk_score)
+    get_mlflow_tracker().log_ab_experiment(
+        user_id=body.user_id, model_version=model_version,
+        risk_score=risk_score, tenant_id=tenant_id,
+    )
     log_ab_result(body.user_id, model_version, "prediction", tenant_id=tenant_id)
 
     prediction = {
