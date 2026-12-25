@@ -37,6 +37,41 @@ class TestABEngine:
         ratio = counts["model_A"] / 1000
         assert 0.4 <= ratio <= 0.6
     
+
+    def test_assignments_are_stable_but_tenant_scoped(self):
+        assignments = {
+            choose_model(user_id, tenant_id="tenant_1")
+            for user_id in range(1, 1001)
+        }
+        assert assignments == {"model_A", "model_B"}
+        assert choose_model(42, tenant_id="tenant_1") == choose_model(42, tenant_id="tenant_1")
+
+    def test_choose_model_does_not_mutate_global_random_state(self):
+        import random
+
+        random.seed(12345)
+        before = random.getstate()
+        choose_model(42, tenant_id="tenant_1")
+        assert random.getstate() == before
+
+    def test_results_are_written_to_separate_tenant_files(self, tmp_path, monkeypatch):
+        from ab_testing.ab_engine import get_ab_results_path
+
+        monkeypatch.chdir(tmp_path)
+        log_ab_result(7, "model_A", "conversion", tenant_id="tenant_1")
+        log_ab_result(7, "model_B", "bounce", tenant_id="tenant_2")
+
+        tenant_one = get_ab_results_path("tenant_1").read_text(encoding="utf-8")
+        tenant_two = get_ab_results_path("tenant_2").read_text(encoding="utf-8")
+        assert tenant_one == "7,model_A,conversion\\n"
+        assert tenant_two == "7,model_B,bounce\\n"
+
+    def test_result_path_rejects_unsafe_tenant(self):
+        from ab_testing.ab_engine import get_ab_results_path
+
+        with pytest.raises(ValueError):
+            get_ab_results_path("../other-tenant")
+
     def test_log_ab_result(self, tmp_path):
         """Test logging A/B result"""
         # Change to temp directory
