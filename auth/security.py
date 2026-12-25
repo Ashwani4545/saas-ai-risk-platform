@@ -2,6 +2,7 @@
 import hashlib
 import time
 import secrets
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 
@@ -242,6 +243,7 @@ class RateLimiter:
         self.redis_url = redis_url
         self._redis = redis_client
         self._requests: Dict[str, list] = {}
+        self._memory_lock = threading.Lock()
         self._window_seconds: Dict[str, int] = {}
         self._last_cleanup = time.monotonic()
 
@@ -276,25 +278,27 @@ class RateLimiter:
             count = self._get_redis().eval(self._REDIS_SCRIPT, 1, redis_key, window_seconds + 1)
             return int(count) <= limit
 
-        now = datetime.now(timezone.utc)
-        self._window_seconds[key] = window_seconds
-        bucket = self._requests.setdefault(key, [])
-        window_start = now - timedelta(seconds=window_seconds)
-        bucket[:] = [timestamp for timestamp in bucket if timestamp > window_start]
-
-        # Sweep expired identities at most once per minute; normal requests only
-        # pay the inexpensive monotonic-clock check.
-        monotonic_now = time.monotonic()
-        if monotonic_now - self._last_cleanup >= 60:
-            self._cleanup_expired_memory_keys(now)
-            self._last_cleanup = monotonic_now
+        # Protect the in-process sliding window: concurrent worker threads must
+        # not both observe the same remaining quota and exceed the configured limit.
+        with self._memory_lock:
+            now = datetime.now(timezone.utc)
             self._window_seconds[key] = window_seconds
             bucket = self._requests.setdefault(key, [])
+            window_start = now - timedelta(seconds=window_seconds)
+            bucket[:] = [timestamp for timestamp in bucket if timestamp > window_start]
 
-        if len(bucket) >= limit:
-            return False
-        bucket.append(now)
-        return True
+            # Sweep expired identities at most once per minute.
+            monotonic_now = time.monotonic()
+            if monotonic_now - self._last_cleanup >= 60:
+                self._cleanup_expired_memory_keys(now)
+                self._last_cleanup = monotonic_now
+                self._window_seconds[key] = window_seconds
+                bucket = self._requests.setdefault(key, [])
+
+            if len(bucket) >= limit:
+                return False
+            bucket.append(now)
+            return True
 
 
 rate_limiter = RateLimiter(backend=RATE_LIMIT_BACKEND, redis_url=REDIS_URL)
