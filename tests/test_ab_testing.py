@@ -63,8 +63,8 @@ class TestABEngine:
 
         tenant_one = get_ab_results_path("tenant_1").read_text(encoding="utf-8")
         tenant_two = get_ab_results_path("tenant_2").read_text(encoding="utf-8")
-        assert tenant_one == "7,model_A,conversion\\n"
-        assert tenant_two == "7,model_B,bounce\\n"
+        assert tenant_one == "7,model_A,conversion\n"
+        assert tenant_two == "7,model_B,bounce\n"
 
     def test_result_path_rejects_unsafe_tenant(self):
         from ab_testing.ab_engine import get_ab_results_path
