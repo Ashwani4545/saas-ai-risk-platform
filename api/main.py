@@ -91,8 +91,9 @@ async def add_security_response_headers(request, call_next):
 
 
 class PredictRequest(BaseModel):
-    user_id: int = Field(ge=1)
-    # Validate values ourselves so booleans, NaN/Infinity, and unknown feature names are rejected explicitly.\n    features: Optional[Dict[str, Any]] = None
+    user_id: int = Field(ge=1, strict=True)
+    # Validate values ourselves so booleans, NaN/Infinity, and unknown feature names are rejected explicitly.
+    features: Optional[Dict[str, Any]] = None
 
 
 class PredictResponse(BaseModel):
