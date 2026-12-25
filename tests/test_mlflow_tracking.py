@@ -91,3 +91,55 @@ def test_get_best_model_rejects_missing_or_invalid_tenant_and_metric(monkeypatch
         tracker.get_best_model(tenant_id="tenant_blue", metric="accuracy DESC")
 
     initialize.assert_not_called()
+
+
+
+def test_log_model_uses_tenant_specific_registry_name(monkeypatch):
+    tracker = MLflowTracker()
+    monkeypatch.setattr(tracker, "_initialize", lambda: setattr(tracker, "_initialized", True))
+    logged = MagicMock()
+    monkeypatch.setattr(tracker_module.mlflow.sklearn, "log_model", logged)
+    model = object()
+
+    tracker.log_model(model, "risk_model", tenant_id="tenant_blue")
+
+    logged.assert_called_once_with(
+        model,
+        "risk_model",
+        signature=None,
+        registered_model_name="tenant_blue__risk_model",
+    )
+
+
+def test_log_model_rejects_invalid_tenant_before_initializing(monkeypatch):
+    tracker = MLflowTracker()
+    initialize = MagicMock()
+    monkeypatch.setattr(tracker, "_initialize", initialize)
+
+    with pytest.raises(ValueError, match="tenant_id"):
+        tracker.log_model(object(), "risk_model", tenant_id="../tenant")
+
+    initialize.assert_not_called()
+
+
+def test_track_training_run_tags_tenant_and_uses_scoped_registry(monkeypatch):
+    tracker = MagicMock()
+    monkeypatch.setattr(tracker_module, "get_mlflow_tracker", lambda: tracker)
+    model = object()
+
+    tracker_module.track_training_run(
+        model_version="risk_model",
+        params={"max_depth": 4},
+        metrics={"accuracy": 0.8},
+        tenant_id="tenant_blue",
+        model=model,
+    )
+
+    tracker.start_run.assert_called_once_with(
+        run_name="train_tenant_blue_risk_model",
+        tags={"tenant_id": "tenant_blue"},
+    )
+    tracker.log_params.assert_called_once_with({"max_depth": 4, "tenant_id": "tenant_blue"})
+    tracker.log_metrics.assert_called_once_with({"accuracy": 0.8})
+    tracker.log_model.assert_called_once_with(model, "risk_model", tenant_id="tenant_blue")
+    tracker.end_run.assert_called_once()
