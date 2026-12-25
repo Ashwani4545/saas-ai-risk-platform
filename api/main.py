@@ -14,7 +14,7 @@ import time
 import numpy as np
 from loguru import logger
 
-from ab_testing.ab_engine import choose_model, log_ab_result
+from ab_testing.ab_engine import choose_model, get_ab_results_path, log_ab_result
 from models.risk_model import get_model, train_and_save_models
 from feature_store.feature_service import get_feature_store, FEATURE_COLUMNS
 from vector_store.faiss_store import get_vector_store
@@ -578,7 +578,7 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
     start_time = time.time()
     tenant_id = user["tenant_id"]
 
-    model_version = choose_model(body.user_id)
+    model_version = choose_model(body.user_id, tenant_id=tenant_id)
     record_ab_assignment(model_version)
 
     feature_vector = _feature_vector_from_request(body, tenant_id)
@@ -609,7 +609,7 @@ async def predict(body: PredictRequest, user: Dict = Depends(require_permission_
     )
 
     get_mlflow_tracker().log_ab_experiment(user_id=body.user_id, model_version=model_version, risk_score=risk_score)
-    log_ab_result(body.user_id, model_version, "prediction")
+    log_ab_result(body.user_id, model_version, "prediction", tenant_id=tenant_id)
 
     prediction = {
         "model_version": model_version,
@@ -651,9 +651,10 @@ async def find_similar_customers(request: SimilarCustomersRequest, user: Dict = 
 @app.post("/ab/outcome")
 async def record_ab_test_outcome(request: ABOutcomeRequest, user: Dict = Depends(require_permission_and_rate_limit("write"))):
     record_ab_outcome(request.model_version, request.outcome)
-    log_ab_result(request.user_id, request.model_version, request.outcome)
+    log_ab_result(request.user_id, request.model_version, request.outcome, tenant_id=user["tenant_id"])
     get_kafka_producer().send_ab_result_event(
-        user_id=request.user_id, model_version=request.model_version, outcome=request.outcome
+        tenant_id=user["tenant_id"], user_id=request.user_id,
+        model_version=request.model_version, outcome=request.outcome
     )
     return {"status": "recorded"}
 
@@ -663,7 +664,7 @@ async def get_ab_stats(user: Dict = Depends(require_permission_and_rate_limit("r
     import pandas as pd
 
     try:
-        df = pd.read_csv("data/ab_results.csv", names=["user_id", "model", "outcome"])
+        df = pd.read_csv(get_ab_results_path(user["tenant_id"]), names=["user_id", "model", "outcome"])
         stats = df.groupby("model").agg(
             total=("user_id", "count"),
             conversions=("outcome", lambda x: (x == "conversion").sum()),
@@ -697,7 +698,7 @@ async def explain_customer_risk(request: ExplainRequest, user: Dict = Depends(re
     features = feature_store.get_features(request.customer_id, tenant_id)
     feature_vector = feature_store.get_feature_vector(request.customer_id, tenant_id)
 
-    model_version = choose_model(request.customer_id)
+    model_version = choose_model(request.customer_id, tenant_id=tenant_id)
     try:
         model = get_model(model_version, tenant_id=tenant_id)
         prediction = model.predict(feature_vector)
