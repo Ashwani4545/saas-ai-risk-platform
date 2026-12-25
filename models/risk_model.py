@@ -13,6 +13,8 @@ different from a coin flip. This version:
 import json
 import os
 import re
+import threading
+from collections import OrderedDict
 from typing import Any, Dict, Optional
 
 import joblib
@@ -86,16 +88,26 @@ class RiskModel:
         }
 
 
-_models: Dict[tuple, RiskModel] = {}
+# Bound per-process model retention; tenant count must not create unbounded memory use.
+MODEL_CACHE_MAX_SIZE = 32
+_models: "OrderedDict[tuple, RiskModel]" = OrderedDict()
+_models_lock = threading.RLock()
 
 
 def get_model(model_version: str = "model_A", tenant_id: Optional[str] = None) -> RiskModel:
-    """Load tenant-specific artifacts when a tenant is supplied."""
+    """Load tenant-specific artifacts through a bounded, thread-safe LRU cache."""
     normalized_tenant = validate_tenant_id(tenant_id) if tenant_id is not None else None
     cache_key = (normalized_tenant, model_version)
-    if cache_key not in _models:
-        _models[cache_key] = RiskModel(model_version, normalized_tenant).load()
-    return _models[cache_key]
+    with _models_lock:
+        cached = _models.get(cache_key)
+        if cached is not None:
+            _models.move_to_end(cache_key)
+            return cached
+        loaded = RiskModel(model_version, normalized_tenant).load()
+        _models[cache_key] = loaded
+        while len(_models) > MODEL_CACHE_MAX_SIZE:
+            _models.popitem(last=False)
+        return loaded
 
 
 def _evaluate(model, X_test, y_test) -> Dict[str, Any]:
@@ -180,8 +192,9 @@ def train_and_save_models(training_frame: Optional["pd.DataFrame"] = None, tenan
 
     # Drop cached estimators so a retrained tenant model is served immediately.
     if tenant_id is not None:
-        _models.pop((tenant_id, "model_A"), None)
-        _models.pop((tenant_id, "model_B"), None)
+        with _models_lock:
+            _models.pop((tenant_id, "model_A"), None)
+            _models.pop((tenant_id, "model_B"), None)
 
     return all_metrics
 
