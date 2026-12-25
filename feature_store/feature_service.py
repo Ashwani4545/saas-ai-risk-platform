@@ -1,22 +1,18 @@
-"""Feature store service for retrieving customer features.
+"""Tenant-scoped, validated customer feature retrieval.
 
-Every read is scoped by (tenant_id, customer_id) - not customer_id alone -
-so tenant A can no longer fetch tenant B's customer features by guessing an
-ID. There's no Feast dependency here: the previous repo listed feast in
-requirements.txt and had a feature_repo.py defining entities, but nothing in
-the running app ever called into Feast - it was decorative. This is an
-honest, small, pandas-backed feature store instead. Swapping it for a real
-Feast/Redis online store later is a drop-in change behind this same
-interface, and is called out as a next step in the README.
+The service keeps a small pandas-backed offline feature store behind a stable
+interface. Reads are scoped by (tenant_id, customer_id); the shared snapshot is
+validated on load and protected against concurrent refresh/read operations.
 """
-import pandas as pd
-import numpy as np
 import os
+import threading
+
+import numpy as np
+import pandas as pd
 
 from core.tenancy import tenant_scoped_seed, validate_tenant_id
 
 FEATURES_PATH = "data/customer_features.parquet"
-
 FEATURE_COLUMNS = [
     "recency",
     "frequency",
@@ -27,33 +23,108 @@ FEATURE_COLUMNS = [
     "num_disputes",
     "credit_score",
 ]
+KEY_COLUMNS = ["customer_id", "tenant_id"]
+REQUIRED_COLUMNS = KEY_COLUMNS + FEATURE_COLUMNS
+
+
+def _validate_customer_id(customer_id: int) -> int:
+    """Reject booleans, fractional values, and non-positive customer IDs."""
+    if isinstance(customer_id, (bool, np.bool_)):
+        raise ValueError("customer_id must be a positive integer")
+    try:
+        numeric_id = int(customer_id)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("customer_id must be a positive integer") from exc
+    if numeric_id <= 0 or numeric_id != customer_id:
+        raise ValueError("customer_id must be a positive integer")
+    return numeric_id
 
 
 class FeatureStoreService:
     def __init__(self):
-        self._features_df = None
-        self._load_features()
+        self._lock = threading.RLock()
+        self._features_df = self._empty_frame()
+        self.refresh()
 
-    def _load_features(self):
-        if os.path.exists(FEATURES_PATH):
-            self._features_df = pd.read_parquet(FEATURES_PATH)
+    @staticmethod
+    def _empty_frame() -> pd.DataFrame:
+        return pd.DataFrame(columns=REQUIRED_COLUMNS + ["event_timestamp"])
+
+    @staticmethod
+    def _validate_frame(frame: pd.DataFrame) -> pd.DataFrame:
+        if not isinstance(frame, pd.DataFrame):
+            raise ValueError("feature dataset must be a pandas DataFrame")
+        missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
+        if missing:
+            raise ValueError(f"feature dataset is missing required columns: {', '.join(missing)}")
+
+        validated = frame.copy(deep=True)
+        if validated[KEY_COLUMNS].isnull().any().any():
+            raise ValueError("feature dataset contains null tenant/customer identifiers")
+
+        try:
+            customer_ids = pd.to_numeric(validated["customer_id"], errors="raise")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("feature dataset contains invalid customer IDs") from exc
+        if (
+            not np.isfinite(customer_ids.to_numpy(dtype=float)).all()
+            or (customer_ids <= 0).any()
+            or (customer_ids % 1 != 0).any()
+        ):
+            raise ValueError("feature dataset customer IDs must be positive integers")
+        validated["customer_id"] = customer_ids.astype("int64")
+
+        try:
+            validated["tenant_id"] = validated["tenant_id"].map(validate_tenant_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("feature dataset contains an invalid tenant ID") from exc
+
+        if validated.duplicated(KEY_COLUMNS, keep=False).any():
+            duplicates = validated.loc[validated.duplicated(KEY_COLUMNS, keep=False), KEY_COLUMNS]
+            sample = duplicates.head(3).to_dict(orient="records")
+            raise ValueError(f"feature dataset contains duplicate tenant/customer keys: {sample}")
+
+        for column in FEATURE_COLUMNS:
+            try:
+                values = pd.to_numeric(validated[column], errors="raise")
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"feature dataset column {column} must be numeric") from exc
+            if not np.isfinite(values.to_numpy(dtype=float)).all():
+                raise ValueError(f"feature dataset column {column} contains non-finite values")
+            validated[column] = values
+
+        return validated
+
+    def refresh(self) -> None:
+        """Load and validate a fresh dataset, then atomically replace the snapshot."""
+        if not os.path.exists(FEATURES_PATH):
+            frame = self._empty_frame()
         else:
-            self._features_df = pd.DataFrame(columns=["customer_id", "tenant_id", "event_timestamp"] + FEATURE_COLUMNS)
+            try:
+                frame = pd.read_parquet(FEATURES_PATH)
+            except Exception as exc:
+                raise RuntimeError(f"unable to read feature dataset at {FEATURES_PATH}") from exc
+            frame = self._validate_frame(frame)
+        with self._lock:
+            self._features_df = frame
+
+    def _snapshot(self) -> pd.DataFrame:
+        with self._lock:
+            return self._features_df.copy(deep=True)
 
     def get_features(self, customer_id: int, tenant_id: str) -> dict:
-        """Get features for a customer, scoped to the requesting tenant."""
+        """Get validated features for a customer, scoped to the requesting tenant."""
+        customer_id = _validate_customer_id(customer_id)
         tenant_id = validate_tenant_id(tenant_id)
-        if self._features_df is None or len(self._features_df) == 0:
+        frame = self._snapshot()
+        if frame.empty:
             return self._get_default_features(customer_id, tenant_id)
 
-        customer_data = self._features_df[
-            (self._features_df["customer_id"] == customer_id) & (self._features_df["tenant_id"] == tenant_id)
+        customer_data = frame[
+            (frame["customer_id"] == customer_id) & (frame["tenant_id"] == tenant_id)
         ]
-
-        if len(customer_data) == 0:
-            # Either an unknown customer, or a real customer that belongs to
-            # a different tenant - either way we don't leak it, we just
-            # return deterministic defaults for this tenant's view.
+        if customer_data.empty:
+            # Unknown and cross-tenant IDs have the same non-disclosing behavior.
             return self._get_default_features(customer_id, tenant_id)
 
         row = customer_data.iloc[0]
@@ -83,25 +154,28 @@ class FeatureStoreService:
 
     def get_feature_vector(self, customer_id: int, tenant_id: str) -> np.ndarray:
         features = self.get_features(customer_id, tenant_id)
-        return np.array([features[col] for col in FEATURE_COLUMNS])
+        return np.array([features[column] for column in FEATURE_COLUMNS], dtype=float)
 
     def get_training_frame(self, tenant_id: str = None) -> pd.DataFrame:
-        """Return a copy of training rows, optionally restricted to one tenant."""
-        if self._features_df is None:
-            return pd.DataFrame()
+        """Return a defensive copy; no tenant means an explicit offline/global view."""
+        frame = self._snapshot()
         if tenant_id is None:
-            return self._features_df.copy()
+            return frame
         tenant_id = validate_tenant_id(tenant_id)
-        if "tenant_id" not in self._features_df.columns:
-            return self._features_df.iloc[0:0].copy()
-        return self._features_df[self._features_df["tenant_id"] == tenant_id].copy()
+        if "tenant_id" not in frame.columns:
+            return frame.iloc[0:0].copy()
+        return frame[frame["tenant_id"] == tenant_id].copy()
 
 
 _feature_store = None
+_feature_store_lock = threading.Lock()
 
 
 def get_feature_store() -> FeatureStoreService:
+    """Return the process-wide feature store, initializing it exactly once."""
     global _feature_store
     if _feature_store is None:
-        _feature_store = FeatureStoreService()
+        with _feature_store_lock:
+            if _feature_store is None:
+                _feature_store = FeatureStoreService()
     return _feature_store
