@@ -116,7 +116,11 @@ class MLflowTracker:
             return
         
         try:
-            with mlflow.start_run(run_name=f"prediction_{tenant_id}", nested=True):
+            tenant_id = validate_tenant_id(tenant_id)
+            with mlflow.start_run(
+                run_name=f"prediction_{tenant_id}", nested=True,
+                tags={"tenant_id": tenant_id},
+            ):
                 mlflow.log_params({
                     'model_version': model_version,
                     'tenant_id': tenant_id
@@ -162,18 +166,22 @@ class MLflowTracker:
         except Exception as e:
             logger.debug(f"Failed to log A/B experiment: {e}")
     
-    def get_best_model(self, metric: str = "accuracy") -> Optional[str]:
+    def get_best_model(self, metric: str = "accuracy", tenant_id: str = None) -> Optional[str]:
         """Get the best model version based on a metric"""
         self._initialize()
         if not self._initialized:
             return None
         
         try:
-            runs = mlflow.search_runs(
-                experiment_names=[self.experiment_name],
-                order_by=[f"metrics.{metric} DESC"],
-                max_results=1
-            )
+            search_args = {
+                "experiment_names": [self.experiment_name],
+                "order_by": [f"metrics.{metric} DESC"],
+                "max_results": 1,
+            }
+            if tenant_id is not None:
+                tenant_id = validate_tenant_id(tenant_id)
+                search_args["filter_string"] = f"tags.tenant_id = '{tenant_id}'"
+            runs = mlflow.search_runs(**search_args)
             if len(runs) > 0:
                 return runs.iloc[0]['run_id']
             return None
