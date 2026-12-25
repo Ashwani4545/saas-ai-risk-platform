@@ -96,6 +96,14 @@ class TestPredictEndpoint:
         assert response.status_code == 200
         assert 0 <= response.json()["data"]["risk_score"] <= 1
 
+    def test_predict_rejects_boolean_customer_id(self):
+        response = client.post(
+            "/predict",
+            json={"user_id": True},
+            headers=auth_headers(),
+        )
+        assert response.status_code == 422
+
     def test_predict_rejects_unknown_feature_names(self):
         response = client.post(
             "/predict",
