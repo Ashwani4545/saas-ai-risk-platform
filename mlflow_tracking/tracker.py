@@ -86,22 +86,26 @@ class MLflowTracker:
         except Exception as e:
             logger.error(f"Failed to log metrics: {e}")
     
-    def log_model(self, model, model_name: str, signature=None):
-        """Log model artifact"""
+    def log_model(self, model, model_name: str, tenant_id: str, signature=None):
+        """Log a model under a tenant-specific registry name."""
+        tenant_id = validate_tenant_id(tenant_id)
+        if not isinstance(model_name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", model_name):
+            raise ValueError("model_name must be a valid MLflow model name")
         self._initialize()
         if not self._initialized:
             return
-        
+
         try:
+            registered_name = f"{tenant_id}__{model_name}"
             mlflow.sklearn.log_model(
-                model, 
+                model,
                 model_name,
                 signature=signature,
-                registered_model_name=model_name
+                registered_model_name=registered_name,
             )
-            logger.info(f"Logged model: {model_name}")
+            logger.info("Logged tenant model: %s", registered_name)
         except Exception as e:
-            logger.error(f"Failed to log model: {e}")
+            logger.error("Failed to log tenant model: %s", e)
     
     def log_prediction(
         self,
@@ -206,13 +210,18 @@ def track_training_run(
     model_version: str,
     params: Dict[str, Any],
     metrics: Dict[str, float],
-    model=None
+    tenant_id: str,
+    model=None,
 ):
-    """Convenience function to track a training run"""
+    """Track a training run and registry artifact within one tenant boundary."""
+    tenant_id = validate_tenant_id(tenant_id)
     tracker = get_mlflow_tracker()
-    tracker.start_run(run_name=f"train_{model_version}")
-    tracker.log_params(params)
+    tracker.start_run(
+        run_name=f"train_{tenant_id}_{model_version}",
+        tags={"tenant_id": tenant_id},
+    )
+    tracker.log_params({**params, "tenant_id": tenant_id})
     tracker.log_metrics(metrics)
     if model:
-        tracker.log_model(model, model_version)
+        tracker.log_model(model, model_version, tenant_id=tenant_id)
     tracker.end_run()
