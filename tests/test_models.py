@@ -224,3 +224,5 @@ class TestBoundedTenantModelCache:
         assert ("tenant_1", "model_A") in risk_model._models
         assert ("tenant_2", "model_A") not in risk_model._models
         assert ("tenant_3", "model_A") in risk_model._models
+        with risk_model._models_lock:
+            risk_model._models.clear()
