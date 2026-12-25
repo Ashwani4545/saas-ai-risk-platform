@@ -140,10 +140,34 @@ async def get_current_user(
     """Resolve a principal from a JWT or a persisted API key."""
     if credentials:
         token_data = decode_access_token(credentials.credentials)
+        # JWT claims are signed snapshots, not the live authorization source.
+        # Re-read the account on every request so deactivation, tenant changes,
+        # and role changes take effect immediately rather than at token expiry.
+        try:
+            account = db.get_user(token_data.sub)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication account store unavailable",
+                headers={"Retry-After": "5"},
+            ) from exc
+        if (
+            not account
+            or not account.get("is_active")
+            or account.get("tenant_id") != token_data.tenant_id
+        ):
+            raise AuthenticationError("Account is inactive or no longer available")
+        stored_roles = account.get("roles", [])
+        if isinstance(stored_roles, str):
+            current_roles = [role.strip() for role in stored_roles.split(",") if role.strip()]
+        elif isinstance(stored_roles, list) and all(isinstance(role, str) for role in stored_roles):
+            current_roles = stored_roles
+        else:
+            raise AuthenticationError("Invalid account authorization state")
         return {
             "username": token_data.sub,
             "tenant_id": token_data.tenant_id,
-            "roles": token_data.roles,
+            "roles": current_roles,
             "auth_method": "jwt",
             "session_id": token_data.jti,
         }
