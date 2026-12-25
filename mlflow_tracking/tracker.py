@@ -6,6 +6,8 @@ from typing import Optional, Dict, Any
 from loguru import logger
 import os
 
+from core.tenancy import validate_tenant_id
+
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 EXPERIMENT_NAME = "risk_prediction"
 
@@ -134,24 +136,29 @@ class MLflowTracker:
         user_id: int,
         model_version: str,
         risk_score: float,
+        tenant_id: str,
         outcome: str = None
     ):
-        """Log A/B test experiment data"""
+        """Log A/B experiment data with an explicit tenant boundary."""
+        tenant_id = validate_tenant_id(tenant_id)
         self._initialize()
         if not self._initialized:
             return
-        
+
         try:
-            with mlflow.start_run(run_name=f"ab_test_{model_version}", nested=True):
+            with mlflow.start_run(
+                run_name=f"ab_test_{tenant_id}_{model_version}",
+                nested=True,
+                tags={"tenant_id": tenant_id},
+            ):
                 mlflow.log_params({
-                    'user_id': str(user_id),
-                    'model_version': model_version
+                    "user_id": str(user_id),
+                    "model_version": model_version,
+                    "tenant_id": tenant_id,
                 })
-                mlflow.log_metrics({
-                    'risk_score': risk_score
-                })
+                mlflow.log_metrics({"risk_score": risk_score})
                 if outcome:
-                    mlflow.set_tag('outcome', outcome)
+                    mlflow.set_tag("outcome", outcome)
         except Exception as e:
             logger.debug(f"Failed to log A/B experiment: {e}")
     
