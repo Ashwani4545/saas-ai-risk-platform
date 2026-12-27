@@ -1132,19 +1132,30 @@ def update_product_scan_alert_status(
 # --- Products & scans (product authenticity domain) --------------------------
 
 def create_product(serial: str, tenant_id: str, product_name: str) -> Dict[str, Any]:
+    tenant_id = validate_tenant_id(tenant_id)
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO products (serial, tenant_id, product_name, created_at) VALUES (?, ?, ?, ?)",
             (serial, tenant_id, product_name, _now()),
         )
-    return get_product(serial)
+    return get_product(serial, tenant_id)
 
 
-def get_product(serial: str) -> Optional[Dict[str, Any]]:
+
+def get_product(serial: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Look up a product, optionally enforcing its tenant in the SQL predicate."""
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM products WHERE serial = ?", (serial,)).fetchone()
+        if tenant_id is None:
+            row = conn.execute(
+                "SELECT * FROM products WHERE serial = ?", (serial,)
+            ).fetchone()
+        else:
+            tenant_id = validate_tenant_id(tenant_id)
+            row = conn.execute(
+                "SELECT * FROM products WHERE serial = ? AND tenant_id = ?",
+                (serial, tenant_id),
+            ).fetchone()
         return dict(row) if row else None
-
 
 def record_scan(serial: str, tenant_id: str, latitude: float, longitude: float) -> Dict[str, Any]:
     with get_conn() as conn:
