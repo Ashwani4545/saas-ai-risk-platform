@@ -97,6 +97,29 @@ class TestScanFeatures:
         assert features["max_travel_speed_kmh"] > 900
 
 
+class TestTenantScopedProductIdentity:
+    def test_same_serial_can_exist_in_different_tenants(self):
+        serial = generate_serial()
+        first = db.create_product(serial, "tenant_1", "Tenant One Product")
+        second = db.create_product(serial, "tenant_2", "Tenant Two Product")
+
+        assert first["serial"] == second["serial"] == serial
+        assert db.get_product(serial, "tenant_1")["product_name"] == "Tenant One Product"
+        assert db.get_product(serial, "tenant_2")["product_name"] == "Tenant Two Product"
+
+        db.record_scan(serial, "tenant_1", *DELHI)
+        db.record_scan(serial, "tenant_2", *MUMBAI)
+        assert len(db.get_scan_history(serial, "tenant_1")) == 1
+        assert len(db.get_scan_history(serial, "tenant_2")) == 1
+
+    def test_duplicate_serial_within_same_tenant_is_rejected(self):
+        serial = generate_serial()
+        db.create_product(serial, "tenant_1", "Original")
+        import sqlite3
+        with pytest.raises(sqlite3.IntegrityError):
+            db.create_product(serial, "tenant_1", "Duplicate")
+
+
 class TestRegisterProductEndpoint:
     def test_requires_auth(self):
         response = client.post("/products/register", json={"product_name": "Test Shoe"})
