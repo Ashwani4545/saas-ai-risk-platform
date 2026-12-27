@@ -66,6 +66,9 @@ class _PostgresConnection:
     def commit(self):
         self._connection.commit()
 
+    def rollback(self):
+        self._connection.rollback()
+
     def close(self):
         if self._closed:
             return
@@ -143,10 +146,17 @@ def _connect():
 
 @contextmanager
 def get_conn():
+    """Commit successful units of work and explicitly roll back every failure."""
     if _is_postgres():
         conn = _connect()
         try:
             yield conn
+        except BaseException:
+            try:
+                conn.rollback()
+            finally:
+                raise
+        else:
             conn.commit()
         finally:
             conn.close()
@@ -155,6 +165,12 @@ def get_conn():
             conn = _connect()
             try:
                 yield conn
+            except BaseException:
+                try:
+                    conn.rollback()
+                finally:
+                    raise
+            else:
                 conn.commit()
             finally:
                 conn.close()
@@ -759,15 +775,14 @@ def create_product_scan_alert(
             ).fetchone()
             result = dict(row)
             result["deduplicated"] = False
-    result["details"] = json.loads(result.pop("details_json"))
-    _upsert_alert_notification(tenant_id, result)
+        result["details"] = json.loads(result.pop("details_json"))
+        _upsert_alert_notification(conn, tenant_id, result)
     return result
 
 
-def _upsert_alert_notification(tenant_id: str, alert: Dict[str, Any]) -> None:
-    """Persist one tenant-scoped pending notification per alert; no network I/O."""
-    with get_conn() as conn:
-        settings = conn.execute(
+def _upsert_alert_notification(conn, tenant_id: str, alert: Dict[str, Any]) -> None:
+    """Persist one tenant-scoped pending notification in the alert transaction."""
+    settings = conn.execute(
             "SELECT enabled, min_severity FROM product_alert_notification_settings WHERE tenant_id = ?",
             (tenant_id,),
         ).fetchone()
@@ -786,19 +801,19 @@ def _upsert_alert_notification(tenant_id: str, alert: Dict[str, Any]) -> None:
             "details": alert.get("details", {}),
         }
         now = _now()
-        conn.execute(
-            """
-            INSERT INTO product_alert_notification_outbox
-                (tenant_id, alert_id, severity, payload_json, status, attempts, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
-            ON CONFLICT(tenant_id, alert_id) DO UPDATE SET
-                severity = excluded.severity,
-                payload_json = excluded.payload_json,
-                updated_at = excluded.updated_at
-            WHERE product_alert_notification_outbox.status = 'pending'
-            """,
-            (tenant_id, alert["id"], alert["severity"], json.dumps(payload, sort_keys=True), now, now),
-        )
+    conn.execute(
+        """
+        INSERT INTO product_alert_notification_outbox
+            (tenant_id, alert_id, severity, payload_json, status, attempts, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
+        ON CONFLICT(tenant_id, alert_id) DO UPDATE SET
+            severity = excluded.severity,
+            payload_json = excluded.payload_json,
+            updated_at = excluded.updated_at
+        WHERE product_alert_notification_outbox.status = 'pending'
+        """,
+        (tenant_id, alert["id"], alert["severity"], json.dumps(payload, sort_keys=True), now, now),
+    )
 
 
 def get_product_alert_notification_settings(tenant_id: str) -> Dict[str, Any]:
