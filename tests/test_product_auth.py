@@ -1,4 +1,6 @@
 """Tests for the product authenticity / fraud detection domain."""
+
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app
@@ -95,6 +97,29 @@ class TestScanFeatures:
         # two scans inserted back-to-back (seconds apart) 1000+km away from
         # each other implies an enormous, physically impossible speed
         assert features["max_travel_speed_kmh"] > 900
+
+
+class TestTenantScopedProductIdentity:
+    def test_same_serial_can_exist_in_different_tenants(self):
+        serial = generate_serial()
+        first = db.create_product(serial, "tenant_1", "Tenant One Product")
+        second = db.create_product(serial, "tenant_2", "Tenant Two Product")
+
+        assert first["serial"] == second["serial"] == serial
+        assert db.get_product(serial, "tenant_1")["product_name"] == "Tenant One Product"
+        assert db.get_product(serial, "tenant_2")["product_name"] == "Tenant Two Product"
+
+        db.record_scan(serial, "tenant_1", *DELHI)
+        db.record_scan(serial, "tenant_2", *MUMBAI)
+        assert len(db.get_scan_history(serial, "tenant_1")) == 1
+        assert len(db.get_scan_history(serial, "tenant_2")) == 1
+
+    def test_duplicate_serial_within_same_tenant_is_rejected(self):
+        serial = generate_serial()
+        db.create_product(serial, "tenant_1", "Original")
+        import sqlite3
+        with pytest.raises(sqlite3.IntegrityError):
+            db.create_product(serial, "tenant_1", "Duplicate")
 
 
 class TestRegisterProductEndpoint:
@@ -611,3 +636,46 @@ class TestAPIKeyHashing:
 
         assert migrated is not None
         assert plaintext is None
+
+
+
+def test_product_lookup_applies_tenant_predicate():
+    serial = "PRD-TENANT-LOOKUP-REGRESSION"
+    db.create_product(serial, "tenant_1", "Tenant One Product")
+
+    assert db.get_product(serial, "tenant_1")["tenant_id"] == "tenant_1"
+    assert db.get_product(serial, "tenant_2") is None
+
+
+
+def test_product_database_read_requires_tenant_argument():
+    import inspect
+
+    assert inspect.signature(db.get_product).parameters["tenant_id"].default is inspect.Parameter.empty
+
+
+def test_record_scan_rejects_product_owned_by_another_tenant():
+    serial = "PRD-CROSS-TENANT-SCAN-REJECT"
+    db.create_product(serial, "tenant_1", "Tenant One Product")
+
+    import pytest
+    with pytest.raises(ValueError, match="does not exist for this tenant"):
+        db.record_scan(serial, "tenant_2", DELHI[0], DELHI[1])
+
+    assert db.get_scan_history(serial, "tenant_1") == []
+    assert db.get_scan_history(serial, "tenant_2") == []
+
+
+def test_record_scan_rejects_invalid_coordinates_and_history_limits():
+    serial = "PRD-INVALID-SCAN-INPUT"
+    db.create_product(serial, "tenant_1", "Test Product")
+
+    import pytest
+    with pytest.raises(ValueError, match="coordinates"):
+        db.record_scan(serial, "tenant_1", float("nan"), 10.0)
+    with pytest.raises(ValueError, match="coordinates"):
+        db.record_scan(serial, "tenant_1", True, 10.0)
+    with pytest.raises(ValueError, match="limit"):
+        db.get_scan_history(serial, "tenant_1", -1)
+    with pytest.raises(ValueError, match="limit"):
+        db.get_scan_history(serial, "tenant_1", 201)

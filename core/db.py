@@ -6,6 +6,7 @@ The domain layer keeps tenant predicates explicit on both backends.
 """
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -65,6 +66,9 @@ class _PostgresConnection:
 
     def commit(self):
         self._connection.commit()
+
+    def rollback(self):
+        self._connection.rollback()
 
     def close(self):
         if self._closed:
@@ -143,11 +147,17 @@ def _connect():
 
 @contextmanager
 def get_conn():
+    """Commit successful units of work and explicitly roll back every failure."""
     if _is_postgres():
         conn = _connect()
         try:
             yield conn
             conn.commit()
+        except BaseException:
+            try:
+                conn.rollback()
+            finally:
+                raise
         finally:
             conn.close()
     else:
@@ -156,6 +166,11 @@ def get_conn():
             try:
                 yield conn
                 conn.commit()
+            except BaseException:
+                try:
+                    conn.rollback()
+                finally:
+                    raise
             finally:
                 conn.close()
 
@@ -582,11 +597,16 @@ def rotate_api_key(tenant_id: str, fingerprint: str) -> Optional[str]:
         return None
     replacement = f"rsk_{secrets.token_urlsafe(32)}"
     with get_conn() as conn:
-        old = conn.execute(
+        select_sql = (
             "SELECT permissions, rate_limit, expires_at FROM api_keys "
-            "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL",
-            (tenant_id, fingerprint),
-        ).fetchone()
+            "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > ?)"
+        )
+        if _is_postgres():
+            # Serialize concurrent rotations so only one caller can replace
+            # an active key; the second transaction then observes revocation.
+            select_sql += " FOR UPDATE"
+        old = conn.execute(select_sql, (tenant_id, fingerprint, _now())).fetchone()
         if old is None:
             return None
         conn.execute(
@@ -614,6 +634,9 @@ def record_prediction(tenant_id: str, customer_id: int, model_version: str, risk
 
 
 def get_predictions_for_tenant(tenant_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+    tenant_id = validate_tenant_id(tenant_id)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("limit must be between 1 and 200")
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM predictions WHERE tenant_id = ? ORDER BY id DESC LIMIT ?",
@@ -759,47 +782,45 @@ def create_product_scan_alert(
             ).fetchone()
             result = dict(row)
             result["deduplicated"] = False
-    result["details"] = json.loads(result.pop("details_json"))
-    _upsert_alert_notification(tenant_id, result)
+        result["details"] = json.loads(result.pop("details_json"))
+        _upsert_alert_notification(conn, tenant_id, result)
     return result
 
 
-def _upsert_alert_notification(tenant_id: str, alert: Dict[str, Any]) -> None:
-    """Persist one tenant-scoped pending notification per alert; no network I/O."""
-    with get_conn() as conn:
-        settings = conn.execute(
-            "SELECT enabled, min_severity FROM product_alert_notification_settings WHERE tenant_id = ?",
-            (tenant_id,),
-        ).fetchone()
-        enabled = bool(settings["enabled"]) if settings else True
-        minimum = settings["min_severity"] if settings else "high"
-        severity_rank = {"high": 1, "critical": 2}
-        if not enabled or severity_rank.get(alert["severity"], 0) < severity_rank[minimum]:
-            return
-        payload = {
-            "event": "product.fraud_alert", "alert_id": alert["id"],
-            "serial": alert["serial"], "alert_type": alert["alert_type"],
-            "severity": alert["severity"], "risk_score": alert["risk_score"],
-            "message": alert["message"],
-            "occurrence_count": alert.get("occurrence_count", 1),
-            "last_seen_at": alert.get("last_seen_at", alert["updated_at"]),
-            "details": alert.get("details", {}),
-        }
-        now = _now()
-        conn.execute(
-            """
-            INSERT INTO product_alert_notification_outbox
-                (tenant_id, alert_id, severity, payload_json, status, attempts, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
-            ON CONFLICT(tenant_id, alert_id) DO UPDATE SET
-                severity = excluded.severity,
-                payload_json = excluded.payload_json,
-                updated_at = excluded.updated_at
-            WHERE product_alert_notification_outbox.status = 'pending'
-            """,
-            (tenant_id, alert["id"], alert["severity"], json.dumps(payload, sort_keys=True), now, now),
-        )
-
+def _upsert_alert_notification(conn, tenant_id: str, alert: Dict[str, Any]) -> None:
+    """Persist one tenant-scoped pending notification in the alert transaction."""
+    settings = conn.execute(
+        "SELECT enabled, min_severity FROM product_alert_notification_settings WHERE tenant_id = ?",
+        (tenant_id,),
+    ).fetchone()
+    enabled = bool(settings["enabled"]) if settings else True
+    minimum = settings["min_severity"] if settings else "high"
+    severity_rank = {"high": 1, "critical": 2}
+    if not enabled or severity_rank.get(alert["severity"], 0) < severity_rank[minimum]:
+        return
+    payload = {
+        "event": "product.fraud_alert", "alert_id": alert["id"],
+        "serial": alert["serial"], "alert_type": alert["alert_type"],
+        "severity": alert["severity"], "risk_score": alert["risk_score"],
+        "message": alert["message"],
+        "occurrence_count": alert.get("occurrence_count", 1),
+        "last_seen_at": alert.get("last_seen_at", alert["updated_at"]),
+        "details": alert.get("details", {}),
+    }
+    now = _now()
+    conn.execute(
+        """
+        INSERT INTO product_alert_notification_outbox
+            (tenant_id, alert_id, severity, payload_json, status, attempts, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
+        ON CONFLICT(tenant_id, alert_id) DO UPDATE SET
+            severity = excluded.severity,
+            payload_json = excluded.payload_json,
+            updated_at = excluded.updated_at
+        WHERE product_alert_notification_outbox.status = 'pending'
+        """,
+        (tenant_id, alert["id"], alert["severity"], json.dumps(payload, sort_keys=True), now, now),
+    )
 
 def get_product_alert_notification_settings(tenant_id: str) -> Dict[str, Any]:
     with get_conn() as conn:
@@ -1106,42 +1127,92 @@ def update_product_scan_alert_status(
             "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
             (alert_id, tenant_id),
         ).fetchone()
-    result = dict(row)
-    result["details"] = json.loads(result.pop("details_json"))
-    _upsert_alert_notification(tenant_id, result)
+        result = dict(row)
+        result["details"] = json.loads(result.pop("details_json"))
+        _upsert_alert_notification(conn, tenant_id, result)
     return result
 
 
 # --- Products & scans (product authenticity domain) --------------------------
 
 def create_product(serial: str, tenant_id: str, product_name: str) -> Dict[str, Any]:
+    tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
+    if not isinstance(product_name, str) or not product_name.strip() or len(product_name) > 256:
+        raise ValueError("product_name must be a non-empty string of at most 256 characters")
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO products (serial, tenant_id, product_name, created_at) VALUES (?, ?, ?, ?)",
-            (serial, tenant_id, product_name, _now()),
+            (serial, tenant_id, product_name.strip(), _now()),
         )
-    return get_product(serial)
+    return get_product(serial, tenant_id)
 
 
-def get_product(serial: str) -> Optional[Dict[str, Any]]:
+
+def get_product(serial: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+    """Look up a product only inside the caller's tenant boundary."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM products WHERE serial = ?", (serial,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM products WHERE serial = ? AND tenant_id = ?",
+            (serial, tenant_id),
+        ).fetchone()
         return dict(row) if row else None
 
-
 def record_scan(serial: str, tenant_id: str, latitude: float, longitude: float) -> Dict[str, Any]:
+    tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
+    if (
+        isinstance(latitude, bool) or isinstance(longitude, bool)
+        or not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float))
+        or not math.isfinite(float(latitude)) or not math.isfinite(float(longitude))
+        or not -90 <= latitude <= 90 or not -180 <= longitude <= 180
+    ):
+        raise ValueError("scan coordinates must be finite latitude/longitude values")
     with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO scan_events (serial, tenant_id, latitude, longitude, scanned_at) VALUES (?, ?, ?, ?, ?)",
-            (serial, tenant_id, latitude, longitude, _now()),
+        product = conn.execute(
+            "SELECT 1 FROM products WHERE serial = ? AND tenant_id = ?",
+            (serial, tenant_id),
+        ).fetchone()
+        if product is None:
+            raise ValueError("product does not exist for this tenant")
+        insert_sql = (
+            "INSERT INTO scan_events "
+            "(serial, tenant_id, latitude, longitude, scanned_at) "
+            "VALUES (?, ?, ?, ?, ?)"
         )
-    return get_scan_history(serial, tenant_id)[0]
+        if _is_postgres():
+            insert_sql += " RETURNING id"
+        cursor = conn.execute(
+            insert_sql, (serial, tenant_id, float(latitude), float(longitude), _now())
+        )
+        if _is_postgres():
+            inserted = cursor.fetchone()
+            row_id = inserted["id"] if inserted else None
+        else:
+            row_id = cursor.lastrowid
+        if row_id is None:
+            raise RuntimeError("database did not return the inserted scan identifier")
+        row = conn.execute(
+            "SELECT * FROM scan_events WHERE id = ? AND tenant_id = ?",
+            (row_id, tenant_id),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("scan event could not be read after insertion")
+        return dict(row)
 
 
 def get_scan_history(serial: str, tenant_id: str, limit: int = 200) -> List[Dict[str, Any]]:
-    """Scoped by (serial, tenant_id) - the same tenant-isolation pattern used
-    everywhere else in this project: a caller can't see another tenant's
-    scan history for a serial even if they guess a valid one."""
+    """Return scan history only for the authenticated tenant and valid bounds."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("limit must be between 1 and 200")
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM scan_events WHERE serial = ? AND tenant_id = ? ORDER BY id DESC LIMIT ?",

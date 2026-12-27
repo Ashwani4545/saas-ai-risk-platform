@@ -72,3 +72,50 @@ class TestTenantIsolation:
         store1 = get_vector_store("tenant_iso_same")
         store2 = get_vector_store("tenant_iso_same")
         assert store1 is store2
+
+
+class TestVectorStorePersistenceAndValidation:
+    def test_new_embeddings_persist_without_explicit_save(self, tmp_path, monkeypatch):
+        import vector_store.faiss_store as faiss_store
+
+        monkeypatch.setattr(faiss_store, "INDEX_ROOT", str(tmp_path))
+        embedding = np.array([1, 2, 3, 4, 5, 6, 7, 8], dtype="float32")
+        first = VectorStore("persist_tenant")
+        first.add_customer_embedding(42, embedding)
+
+        restored = VectorStore("persist_tenant")
+        np.testing.assert_array_equal(restored.get_customer_embedding(42), embedding)
+        assert restored.total_embeddings == 1
+
+    def test_readding_customer_replaces_vector_without_duplicate(self):
+        store = VectorStore("replace_tenant")
+        original = np.zeros(8, dtype="float32")
+        replacement = np.ones(8, dtype="float32")
+        store.add_customer_embedding(7, original)
+        store.add_customer_embedding(8, original)
+        store.add_customer_embedding(7, replacement)
+
+        assert store.total_embeddings == 2
+        np.testing.assert_array_equal(store.get_customer_embedding(7), replacement)
+        results = store.search_similar_customers(replacement, k=5)
+        assert [item["customer_id"] for item in results].count(7) == 1
+
+    def test_rejects_wrong_dimension_and_non_finite_embeddings(self):
+        import pytest
+
+        store = VectorStore("invalid_embedding_tenant")
+        with pytest.raises(ValueError, match="exactly 8"):
+            store.add_customer_embedding(1, np.ones(7, dtype="float32"))
+        invalid = np.ones(8, dtype="float32")
+        invalid[0] = np.nan
+        with pytest.raises(ValueError, match="finite"):
+            store.add_customer_embedding(1, invalid)
+
+    def test_rejects_invalid_search_parameters(self):
+        import pytest
+
+        store = VectorStore("invalid_search_tenant")
+        with pytest.raises(ValueError, match="positive integer"):
+            store.search_similar_customers(np.ones(8, dtype="float32"), k=0)
+        with pytest.raises(ValueError, match="exactly 8"):
+            store.search_similar_customers(np.ones(7, dtype="float32"))

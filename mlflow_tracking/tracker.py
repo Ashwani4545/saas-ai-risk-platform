@@ -5,6 +5,9 @@ import numpy as np
 from typing import Optional, Dict, Any
 from loguru import logger
 import os
+import re
+
+from core.tenancy import validate_tenant_id
 
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 EXPERIMENT_NAME = "risk_prediction"
@@ -83,22 +86,26 @@ class MLflowTracker:
         except Exception as e:
             logger.error(f"Failed to log metrics: {e}")
     
-    def log_model(self, model, model_name: str, signature=None):
-        """Log model artifact"""
+    def log_model(self, model, model_name: str, tenant_id: str, signature=None):
+        """Log a model under a tenant-specific registry name."""
+        tenant_id = validate_tenant_id(tenant_id)
+        if not isinstance(model_name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", model_name):
+            raise ValueError("model_name must be a valid MLflow model name")
         self._initialize()
         if not self._initialized:
             return
-        
+
         try:
+            registered_name = f"{tenant_id}__{model_name}"
             mlflow.sklearn.log_model(
-                model, 
+                model,
                 model_name,
                 signature=signature,
-                registered_model_name=model_name
+                registered_model_name=registered_name,
             )
-            logger.info(f"Logged model: {model_name}")
+            logger.info("Logged tenant model: %s", registered_name)
         except Exception as e:
-            logger.error(f"Failed to log model: {e}")
+            logger.error("Failed to log tenant model: %s", e)
     
     def log_prediction(
         self,
@@ -114,7 +121,11 @@ class MLflowTracker:
             return
         
         try:
-            with mlflow.start_run(run_name=f"prediction_{tenant_id}", nested=True):
+            tenant_id = validate_tenant_id(tenant_id)
+            with mlflow.start_run(
+                run_name=f"prediction_{tenant_id}", nested=True,
+                tags={"tenant_id": tenant_id},
+            ):
                 mlflow.log_params({
                     'model_version': model_version,
                     'tenant_id': tenant_id
@@ -134,44 +145,53 @@ class MLflowTracker:
         user_id: int,
         model_version: str,
         risk_score: float,
+        tenant_id: str,
         outcome: str = None
     ):
-        """Log A/B test experiment data"""
+        """Log A/B experiment data with an explicit tenant boundary."""
+        tenant_id = validate_tenant_id(tenant_id)
         self._initialize()
         if not self._initialized:
             return
-        
+
         try:
-            with mlflow.start_run(run_name=f"ab_test_{model_version}", nested=True):
+            with mlflow.start_run(
+                run_name=f"ab_test_{tenant_id}_{model_version}",
+                nested=True,
+                tags={"tenant_id": tenant_id},
+            ):
                 mlflow.log_params({
-                    'user_id': str(user_id),
-                    'model_version': model_version
+                    "user_id": str(user_id),
+                    "model_version": model_version,
+                    "tenant_id": tenant_id,
                 })
-                mlflow.log_metrics({
-                    'risk_score': risk_score
-                })
+                mlflow.log_metrics({"risk_score": risk_score})
                 if outcome:
-                    mlflow.set_tag('outcome', outcome)
+                    mlflow.set_tag("outcome", outcome)
         except Exception as e:
             logger.debug(f"Failed to log A/B experiment: {e}")
     
-    def get_best_model(self, metric: str = "accuracy") -> Optional[str]:
-        """Get the best model version based on a metric"""
+    def get_best_model(self, tenant_id: str, metric: str = "accuracy") -> Optional[str]:
+        """Get the best model run for one authenticated tenant only."""
+        tenant_id = validate_tenant_id(tenant_id)
+        if not isinstance(metric, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", metric):
+            raise ValueError("metric must be a valid MLflow metric name")
         self._initialize()
         if not self._initialized:
             return None
-        
+
         try:
             runs = mlflow.search_runs(
                 experiment_names=[self.experiment_name],
+                filter_string=f"tags.tenant_id = '{tenant_id}'",
                 order_by=[f"metrics.{metric} DESC"],
-                max_results=1
+                max_results=1,
             )
             if len(runs) > 0:
-                return runs.iloc[0]['run_id']
+                return runs.iloc[0]["run_id"]
             return None
         except Exception as e:
-            logger.error(f"Failed to get best model: {e}")
+            logger.error(f"Failed to get best model for tenant: {e}")
             return None
 
 
@@ -190,13 +210,18 @@ def track_training_run(
     model_version: str,
     params: Dict[str, Any],
     metrics: Dict[str, float],
-    model=None
+    tenant_id: str,
+    model=None,
 ):
-    """Convenience function to track a training run"""
+    """Track a training run and registry artifact within one tenant boundary."""
+    tenant_id = validate_tenant_id(tenant_id)
     tracker = get_mlflow_tracker()
-    tracker.start_run(run_name=f"train_{model_version}")
-    tracker.log_params(params)
+    tracker.start_run(
+        run_name=f"train_{tenant_id}_{model_version}",
+        tags={"tenant_id": tenant_id},
+    )
+    tracker.log_params({**params, "tenant_id": tenant_id})
     tracker.log_metrics(metrics)
     if model:
-        tracker.log_model(model, model_version)
+        tracker.log_model(model, model_version, tenant_id=tenant_id)
     tracker.end_run()

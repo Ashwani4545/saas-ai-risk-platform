@@ -147,3 +147,23 @@ def test_security_audit_endpoint_bounds_pagination():
     assert too_many.status_code == 422
     negative_offset = client.get("/auth/audit-events?offset=-1", headers=headers)
     assert negative_offset.status_code == 422
+
+
+
+def test_expired_api_key_cannot_be_rotated():
+    raw_key = db.create_api_key("tenant_1", ["read"], rate_limit=13)
+    fingerprint = _fingerprint(raw_key)
+
+    with db.get_conn() as conn:
+        conn.execute(
+            "UPDATE api_keys SET expires_at = ? WHERE api_key = ?",
+            ("2000-01-01T00:00:00+00:00", db._hash_api_key(raw_key)),
+        )
+
+    assert db.rotate_api_key("tenant_1", fingerprint) is None
+    with db.get_conn() as conn:
+        row = conn.execute(
+            "SELECT revoked_at FROM api_keys WHERE api_key = ?",
+            (db._hash_api_key(raw_key),),
+        ).fetchone()
+    assert row["revoked_at"] is None

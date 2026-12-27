@@ -323,12 +323,63 @@ def _apply_api_key_anomaly_alerts(conn, is_postgres, prepare_postgres_schema):
         "ON api_key_anomaly_alerts(tenant_id, status, last_seen_at DESC)"
     )
 
+def _apply_tenant_prediction_index(conn, is_postgres, prepare_postgres_schema):
+    """Speed up tenant-scoped recent-prediction queries on both backends."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_predictions_tenant_id_desc "
+        "ON predictions(tenant_id, id DESC)"
+    )
+
+
+def _apply_tenant_product_identity(conn, is_postgres, prepare_postgres_schema):
+    """Allow identical product serials in separate tenants."""
+    if is_postgres:
+        conn.execute("ALTER TABLE products DROP CONSTRAINT IF EXISTS products_pkey")
+        conn.execute(
+            "ALTER TABLE products ADD CONSTRAINT products_pkey PRIMARY KEY (tenant_id, serial)"
+        )
+        return
+
+    conn.execute(
+        """
+        CREATE TABLE products_tenant_key (
+            serial TEXT NOT NULL,
+            tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+            product_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, serial)
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO products_tenant_key (serial, tenant_id, product_name, created_at) "
+        "SELECT serial, tenant_id, product_name, created_at FROM products"
+    )
+    conn.execute("DROP TABLE products")
+    conn.execute("ALTER TABLE products_tenant_key RENAME TO products")
+
+
+def _apply_operational_query_indexes(conn, is_postgres, prepare_postgres_schema):
+    """Index tenant product history and due notification-worker lookups."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_id_desc "
+        "ON scan_events(tenant_id, serial, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_notification_outbox_worker_due "
+        "ON product_alert_notification_outbox(status, next_attempt_at, processing_started_at, created_at, id)"
+    )
+
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
     (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
     (3, "tamper_evident_append_only_audit_events", _apply_audit_event_integrity),
     (4, "api_key_expiration", _apply_api_key_expiration),
     (5, "persistent_api_key_anomaly_alerts", _apply_api_key_anomaly_alerts),
+    (6, "tenant_scoped_prediction_history_index", _apply_tenant_prediction_index),
+    (7, "tenant_scoped_product_identity", _apply_tenant_product_identity),
+    (8, "operational_query_indexes", _apply_operational_query_indexes),
 ]
 
 

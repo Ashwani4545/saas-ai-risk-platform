@@ -81,3 +81,65 @@ def test_worker_passes_tenant_identity_when_finalizing(monkeypatch):
 
     assert processed == 1
     assert calls == [("tenant_1", 99123, 2)]
+
+
+
+def test_alert_and_notification_outbox_roll_back_together_when_enqueue_fails(monkeypatch):
+    serial = "WORKER-ATOMIC-ROLLBACK-001"
+
+    def fail_enqueue(conn, tenant_id, alert):
+        raise RuntimeError("simulated outbox write failure")
+
+    monkeypatch.setattr(db, "_upsert_alert_notification", fail_enqueue)
+
+    import pytest
+    with pytest.raises(RuntimeError, match="simulated outbox write failure"):
+        db.create_product_scan_alert(
+            tenant_id="tenant_1",
+            serial=serial,
+            alert_type="scan_anomaly",
+            severity="high",
+            risk_score=0.95,
+            message="Atomicity regression test",
+            details={"test": True},
+            dedup_window_minutes=0,
+        )
+
+    with db.get_conn() as conn:
+        alert_count = conn.execute(
+            "SELECT COUNT(*) AS count FROM product_scan_alerts "
+            "WHERE tenant_id = ? AND serial = ?",
+            ("tenant_1", serial),
+        ).fetchone()["count"]
+        outbox_count = conn.execute(
+            "SELECT COUNT(*) AS count FROM product_alert_notification_outbox "
+            "WHERE tenant_id = ? AND alert_id IN ("
+            "SELECT id FROM product_scan_alerts WHERE tenant_id = ? AND serial = ?)",
+            ("tenant_1", "tenant_1", serial),
+        ).fetchone()["count"]
+
+    assert alert_count == 0
+    assert outbox_count == 0
+
+
+
+def test_alert_status_update_keeps_notification_outbox_atomic():
+    alert = db.create_product_scan_alert(
+        tenant_id="tenant_1",
+        serial="WORKER-STATUS-UPDATE-001",
+        alert_type="scan_anomaly",
+        severity="high",
+        risk_score=0.91,
+        message="Status update test",
+        details={"test": True},
+        dedup_window_minutes=0,
+    )
+
+    updated = db.update_product_scan_alert_status(
+        "tenant_1", alert["id"], "acknowledged"
+    )
+
+    assert updated is not None
+    assert updated["status"] == "acknowledged"
+    outbox = db.get_product_alert_notification_outbox("tenant_1")
+    assert any(item["alert_id"] == alert["id"] for item in outbox)
