@@ -783,24 +783,24 @@ def create_product_scan_alert(
 def _upsert_alert_notification(conn, tenant_id: str, alert: Dict[str, Any]) -> None:
     """Persist one tenant-scoped pending notification in the alert transaction."""
     settings = conn.execute(
-            "SELECT enabled, min_severity FROM product_alert_notification_settings WHERE tenant_id = ?",
-            (tenant_id,),
-        ).fetchone()
-        enabled = bool(settings["enabled"]) if settings else True
-        minimum = settings["min_severity"] if settings else "high"
-        severity_rank = {"high": 1, "critical": 2}
-        if not enabled or severity_rank.get(alert["severity"], 0) < severity_rank[minimum]:
-            return
-        payload = {
-            "event": "product.fraud_alert", "alert_id": alert["id"],
-            "serial": alert["serial"], "alert_type": alert["alert_type"],
-            "severity": alert["severity"], "risk_score": alert["risk_score"],
-            "message": alert["message"],
-            "occurrence_count": alert.get("occurrence_count", 1),
-            "last_seen_at": alert.get("last_seen_at", alert["updated_at"]),
-            "details": alert.get("details", {}),
-        }
-        now = _now()
+        "SELECT enabled, min_severity FROM product_alert_notification_settings WHERE tenant_id = ?",
+        (tenant_id,),
+    ).fetchone()
+    enabled = bool(settings["enabled"]) if settings else True
+    minimum = settings["min_severity"] if settings else "high"
+    severity_rank = {"high": 1, "critical": 2}
+    if not enabled or severity_rank.get(alert["severity"], 0) < severity_rank[minimum]:
+        return
+    payload = {
+        "event": "product.fraud_alert", "alert_id": alert["id"],
+        "serial": alert["serial"], "alert_type": alert["alert_type"],
+        "severity": alert["severity"], "risk_score": alert["risk_score"],
+        "message": alert["message"],
+        "occurrence_count": alert.get("occurrence_count", 1),
+        "last_seen_at": alert.get("last_seen_at", alert["updated_at"]),
+        "details": alert.get("details", {}),
+    }
+    now = _now()
     conn.execute(
         """
         INSERT INTO product_alert_notification_outbox
@@ -814,7 +814,6 @@ def _upsert_alert_notification(conn, tenant_id: str, alert: Dict[str, Any]) -> N
         """,
         (tenant_id, alert["id"], alert["severity"], json.dumps(payload, sort_keys=True), now, now),
     )
-
 
 def get_product_alert_notification_settings(tenant_id: str) -> Dict[str, Any]:
     with get_conn() as conn:
