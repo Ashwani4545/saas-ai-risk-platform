@@ -359,6 +359,18 @@ def _apply_tenant_product_identity(conn, is_postgres, prepare_postgres_schema):
     conn.execute("ALTER TABLE products_tenant_key RENAME TO products")
 
 
+def _apply_operational_query_indexes(conn, is_postgres, prepare_postgres_schema):
+    """Index tenant product history and due notification-worker lookups."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_scan_events_tenant_serial_id_desc "
+        "ON scan_events(tenant_id, serial, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_notification_outbox_worker_due "
+        "ON product_alert_notification_outbox(status, next_attempt_at, processing_started_at, created_at, id)"
+    )
+
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
     (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
@@ -367,6 +379,7 @@ MIGRATIONS = [
     (5, "persistent_api_key_anomaly_alerts", _apply_api_key_anomaly_alerts),
     (6, "tenant_scoped_prediction_history_index", _apply_tenant_prediction_index),
     (7, "tenant_scoped_product_identity", _apply_tenant_product_identity),
+    (8, "operational_query_indexes", _apply_operational_query_indexes),
 ]
 
 
