@@ -611,3 +611,12 @@ class TestAPIKeyHashing:
 
         assert migrated is not None
         assert plaintext is None
+
+
+
+def test_product_lookup_applies_tenant_predicate():
+    serial = "PRD-TENANT-LOOKUP-REGRESSION"
+    db.create_product(serial, "tenant_1", "Tenant One Product")
+
+    assert db.get_product(serial, "tenant_1")["tenant_id"] == "tenant_1"
+    assert db.get_product(serial, "tenant_2") is None
