@@ -1,4 +1,5 @@
 """Tenant isolation tests for MLflow experiment tracking."""
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -98,7 +99,7 @@ def test_log_model_uses_tenant_specific_registry_name(monkeypatch):
     tracker = MLflowTracker()
     monkeypatch.setattr(tracker, "_initialize", lambda: setattr(tracker, "_initialized", True))
     logged = MagicMock()
-    monkeypatch.setattr(tracker_module.mlflow.sklearn, "log_model", logged)
+    monkeypatch.setattr(tracker_module, "mlflow", SimpleNamespace(sklearn=SimpleNamespace(log_model=logged)))
     model = object()
 
     tracker.log_model(model, "risk_model", tenant_id="tenant_blue")
