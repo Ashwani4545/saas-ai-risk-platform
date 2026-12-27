@@ -1123,9 +1123,9 @@ def update_product_scan_alert_status(
             "SELECT * FROM product_scan_alerts WHERE id = ? AND tenant_id = ?",
             (alert_id, tenant_id),
         ).fetchone()
-    result = dict(row)
-    result["details"] = json.loads(result.pop("details_json"))
-    _upsert_alert_notification(tenant_id, result)
+        result = dict(row)
+        result["details"] = json.loads(result.pop("details_json"))
+        _upsert_alert_notification(conn, tenant_id, result)
     return result
 
 
