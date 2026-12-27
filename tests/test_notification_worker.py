@@ -120,3 +120,26 @@ def test_alert_and_notification_outbox_roll_back_together_when_enqueue_fails(mon
 
     assert alert_count == 0
     assert outbox_count == 0
+
+
+
+def test_alert_status_update_keeps_notification_outbox_atomic():
+    alert = db.create_product_scan_alert(
+        tenant_id="tenant_1",
+        serial="WORKER-STATUS-UPDATE-001",
+        alert_type="scan_anomaly",
+        severity="high",
+        risk_score=0.91,
+        message="Status update test",
+        details={"test": True},
+        dedup_window_minutes=0,
+    )
+
+    updated = db.update_product_scan_alert_status(
+        "tenant_1", alert["id"], "acknowledged"
+    )
+
+    assert updated is not None
+    assert updated["status"] == "acknowledged"
+    outbox = db.get_product_alert_notification_outbox("tenant_1")
+    assert any(item["alert_id"] == alert["id"] for item in outbox)
