@@ -634,6 +634,9 @@ def record_prediction(tenant_id: str, customer_id: int, model_version: str, risk
 
 
 def get_predictions_for_tenant(tenant_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+    tenant_id = validate_tenant_id(tenant_id)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("limit must be between 1 and 200")
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM predictions WHERE tenant_id = ? ORDER BY id DESC LIMIT ?",
@@ -1134,10 +1137,14 @@ def update_product_scan_alert_status(
 
 def create_product(serial: str, tenant_id: str, product_name: str) -> Dict[str, Any]:
     tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
+    if not isinstance(product_name, str) or not product_name.strip() or len(product_name) > 256:
+        raise ValueError("product_name must be a non-empty string of at most 256 characters")
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO products (serial, tenant_id, product_name, created_at) VALUES (?, ?, ?, ?)",
-            (serial, tenant_id, product_name, _now()),
+            (serial, tenant_id, product_name.strip(), _now()),
         )
     return get_product(serial, tenant_id)
 
