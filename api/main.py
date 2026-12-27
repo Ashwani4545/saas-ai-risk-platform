@@ -802,7 +802,7 @@ async def verify_product_publicly(tenant_id: str, serial: str, sig: Optional[str
             status_code=404,
         )
 
-    product = db.get_product(serial)
+    product = db.get_product(serial, tenant_id)
     if not product or product["tenant_id"] != tenant_id:
         return HTMLResponse(
             "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -829,7 +829,7 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(require_permis
     """Record a scan and return a fraud-risk assessment, grounded in
     authenticity policy via the same RAG explainer used for credit risk."""
     tenant_id = user["tenant_id"]
-    product = db.get_product(request.serial)
+    product = db.get_product(request.serial, tenant_id)
 
     if not product or product["tenant_id"] != tenant_id:
         # Unregistered (or wrong-tenant) serials become durable tenant alerts.
@@ -921,7 +921,7 @@ async def scan_product(request: ScanRequest, user: Dict = Depends(require_permis
 @app.get("/products/{serial}/history")
 async def get_product_scan_history(serial: str, user: Dict = Depends(require_permission_and_rate_limit("read"))):
     tenant_id = user["tenant_id"]
-    product = db.get_product(serial)
+    product = db.get_product(serial, tenant_id)
     if not product or product["tenant_id"] != tenant_id:
         raise HTTPException(status_code=404, detail="Product not found for this tenant")
     return {"serial": serial, "product_name": product["product_name"], "history": db.get_scan_history(serial, tenant_id)}
