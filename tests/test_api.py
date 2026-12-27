@@ -1,4 +1,6 @@
 """Tests for the API endpoints"""
+import json
+
 from fastapi.testclient import TestClient
 
 import pytest
@@ -117,8 +119,8 @@ class TestPredictEndpoint:
         for value in [float("nan"), float("inf"), float("-inf")]:
             response = client.post(
                 "/predict",
-                json={"user_id": 3, "features": {"recency": value}},
-                headers=auth_headers(),
+                content=json.dumps({"user_id": 3, "features": {"recency": value}}),
+                headers={**auth_headers(), "Content-Type": "application/json"},
             )
             assert response.status_code == 422
 
@@ -195,8 +197,8 @@ class TestRequestValidation:
     def test_predict_rejects_invalid_caller_supplied_features(self, features):
         response = client.post(
             "/predict",
-            json={"user_id": 1, "features": features},
-            headers=auth_headers(),
+            content=json.dumps({"user_id": 1, "features": features}),
+            headers={**auth_headers(), "Content-Type": "application/json"},
         )
         assert response.status_code == 422
 
