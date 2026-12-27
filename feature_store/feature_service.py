@@ -59,8 +59,8 @@ class FeatureStoreService:
             raise ValueError(f"feature dataset is missing required columns: {', '.join(missing)}")
 
         validated = frame.copy(deep=True)
-        if validated[KEY_COLUMNS].isnull().any().any():
-            raise ValueError("feature dataset contains null tenant/customer identifiers")
+        if validated["tenant_id"].isnull().any():
+            raise ValueError("feature dataset contains null tenant identifiers")
 
         try:
             customer_ids = pd.to_numeric(validated["customer_id"], errors="raise")
