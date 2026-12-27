@@ -139,8 +139,6 @@ def test_tenant_product_identity_migration_preserves_legacy_rows_and_foreign_key
             break
         migration(conn, False, lambda sql: sql)
         conn.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
-            if version > 1 else
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
             (version, name, "2026-12-01T00:00:00+00:00"),
         )
