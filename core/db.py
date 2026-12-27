@@ -1173,22 +1173,27 @@ def record_scan(serial: str, tenant_id: str, latitude: float, longitude: float) 
         ).fetchone()
         if product is None:
             raise ValueError("product does not exist for this tenant")
-        cursor = conn.execute(
-            "INSERT INTO scan_events (serial, tenant_id, latitude, longitude, scanned_at) VALUES (?, ?, ?, ?, ?)",
-            (serial, tenant_id, float(latitude), float(longitude), _now()),
+        insert_sql = (
+            "INSERT INTO scan_events "
+            "(serial, tenant_id, latitude, longitude, scanned_at) "
+            "VALUES (?, ?, ?, ?, ?)"
         )
-        row_id = getattr(cursor, "lastrowid", None)
-        if row_id is not None:
-            row = conn.execute(
-                "SELECT * FROM scan_events WHERE id = ? AND tenant_id = ?",
-                (row_id, tenant_id),
-            ).fetchone()
+        if _is_postgres():
+            insert_sql += " RETURNING id"
+        cursor = conn.execute(
+            insert_sql, (serial, tenant_id, float(latitude), float(longitude), _now())
+        )
+        if _is_postgres():
+            inserted = cursor.fetchone()
+            row_id = inserted["id"] if inserted else None
         else:
-            row = conn.execute(
-                "SELECT * FROM scan_events WHERE serial = ? AND tenant_id = ? "
-                "ORDER BY id DESC LIMIT 1",
-                (serial, tenant_id),
-            ).fetchone()
+            row_id = cursor.lastrowid
+        if row_id is None:
+            raise RuntimeError("database did not return the inserted scan identifier")
+        row = conn.execute(
+            "SELECT * FROM scan_events WHERE id = ? AND tenant_id = ?",
+            (row_id, tenant_id),
+        ).fetchone()
         if row is None:
             raise RuntimeError("scan event could not be read after insertion")
         return dict(row)
