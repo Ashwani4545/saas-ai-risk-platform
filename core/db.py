@@ -151,13 +151,12 @@ def get_conn():
         conn = _connect()
         try:
             yield conn
+            conn.commit()
         except BaseException:
             try:
                 conn.rollback()
             finally:
                 raise
-        else:
-            conn.commit()
         finally:
             conn.close()
     else:
@@ -165,13 +164,12 @@ def get_conn():
             conn = _connect()
             try:
                 yield conn
+                conn.commit()
             except BaseException:
                 try:
                     conn.rollback()
                 finally:
                     raise
-            else:
-                conn.commit()
             finally:
                 conn.close()
 
