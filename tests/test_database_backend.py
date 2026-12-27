@@ -1,5 +1,9 @@
 """Unit tests for the optional PostgreSQL compatibility layer."""
 
+import pytest
+
+from core import db
+
 from core.db import (
     _PostgresConnection,
     _prepare_postgres_schema,
@@ -45,16 +49,22 @@ class _FakeCursor:
 class _FakeConnection:
     def __init__(self):
         self.executed = []
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = 0
 
     def execute(self, query, params=()):
         self.executed.append((query, params))
         return _FakeCursor(query, params)
 
     def commit(self):
-        pass
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
 
     def close(self):
-        pass
+        self.closed += 1
 
 
 def test_postgres_connection_wrapper_translates_queries_and_splits_schema():
@@ -78,3 +88,33 @@ def test_postgres_connection_wrapper_returns_pooled_connection_once():
 
     assert released == [raw]
     assert raw.executed == []
+
+
+
+def test_get_conn_rolls_back_postgres_transaction_when_operation_fails(monkeypatch):
+    raw = _FakeConnection()
+    wrapped = _PostgresConnection(raw)
+    monkeypatch.setattr(db, "_is_postgres", lambda: True)
+    monkeypatch.setattr(db, "_connect", lambda: wrapped)
+
+    with pytest.raises(RuntimeError, match="operation failed"):
+        with db.get_conn():
+            raise RuntimeError("operation failed")
+
+    assert raw.rollbacks == 1
+    assert raw.commits == 0
+    assert raw.closed == 1
+
+
+def test_get_conn_commits_postgres_transaction_on_success(monkeypatch):
+    raw = _FakeConnection()
+    wrapped = _PostgresConnection(raw)
+    monkeypatch.setattr(db, "_is_postgres", lambda: True)
+    monkeypatch.setattr(db, "_connect", lambda: wrapped)
+
+    with db.get_conn():
+        pass
+
+    assert raw.commits == 1
+    assert raw.rollbacks == 0
+    assert raw.closed == 1
