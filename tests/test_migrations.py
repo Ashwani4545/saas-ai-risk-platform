@@ -128,6 +128,10 @@ def test_tenant_product_identity_migration_preserves_legacy_rows_and_foreign_key
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute(
+        "CREATE TABLE schema_migrations ("
+        "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
+    )
 
     # Build the schema exactly as it existed immediately before migration 7.
     for version, name, migration in MIGRATIONS:
