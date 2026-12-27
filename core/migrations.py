@@ -323,12 +323,21 @@ def _apply_api_key_anomaly_alerts(conn, is_postgres, prepare_postgres_schema):
         "ON api_key_anomaly_alerts(tenant_id, status, last_seen_at DESC)"
     )
 
+def _apply_tenant_prediction_index(conn, is_postgres, prepare_postgres_schema):
+    """Speed up tenant-scoped recent-prediction queries on both backends."""
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_predictions_tenant_id_desc "
+        "ON predictions(tenant_id, id DESC)"
+    )
+
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
     (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
     (3, "tamper_evident_append_only_audit_events", _apply_audit_event_integrity),
     (4, "api_key_expiration", _apply_api_key_expiration),
     (5, "persistent_api_key_anomaly_alerts", _apply_api_key_anomaly_alerts),
+    (6, "tenant_scoped_prediction_history_index", _apply_tenant_prediction_index),
 ]
 
 
