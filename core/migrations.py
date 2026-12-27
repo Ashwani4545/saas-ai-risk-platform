@@ -331,6 +331,34 @@ def _apply_tenant_prediction_index(conn, is_postgres, prepare_postgres_schema):
     )
 
 
+def _apply_tenant_product_identity(conn, is_postgres, prepare_postgres_schema):
+    """Allow identical product serials in separate tenants."""
+    if is_postgres:
+        conn.execute("ALTER TABLE products DROP CONSTRAINT IF EXISTS products_pkey")
+        conn.execute(
+            "ALTER TABLE products ADD CONSTRAINT products_pkey PRIMARY KEY (tenant_id, serial)"
+        )
+        return
+
+    conn.execute(
+        """
+        CREATE TABLE products_tenant_key (
+            serial TEXT NOT NULL,
+            tenant_id TEXT NOT NULL REFERENCES tenants(tenant_id),
+            product_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, serial)
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO products_tenant_key (serial, tenant_id, product_name, created_at) "
+        "SELECT serial, tenant_id, product_name, created_at FROM products"
+    )
+    conn.execute("DROP TABLE products")
+    conn.execute("ALTER TABLE products_tenant_key RENAME TO products")
+
+
 MIGRATIONS = [
     (1, "baseline_schema_and_legacy_column_upgrades", _apply_baseline),
     (2, "persistent_jwt_auth_sessions", _apply_auth_sessions),
@@ -338,6 +366,7 @@ MIGRATIONS = [
     (4, "api_key_expiration", _apply_api_key_expiration),
     (5, "persistent_api_key_anomaly_alerts", _apply_api_key_anomaly_alerts),
     (6, "tenant_scoped_prediction_history_index", _apply_tenant_prediction_index),
+    (7, "tenant_scoped_product_identity", _apply_tenant_product_identity),
 ]
 
 
