@@ -1,4 +1,6 @@
 """Tests for the product authenticity / fraud detection domain."""
+
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app
