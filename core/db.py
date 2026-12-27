@@ -6,6 +6,7 @@ The domain layer keeps tenant predicates explicit on both backends.
 """
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -1142,34 +1143,64 @@ def create_product(serial: str, tenant_id: str, product_name: str) -> Dict[str, 
 
 
 
-def get_product(serial: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Look up a product, optionally enforcing its tenant in the SQL predicate."""
+def get_product(serial: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+    """Look up a product only inside the caller's tenant boundary."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
     with get_conn() as conn:
-        if tenant_id is None:
-            row = conn.execute(
-                "SELECT * FROM products WHERE serial = ?", (serial,)
-            ).fetchone()
-        else:
-            tenant_id = validate_tenant_id(tenant_id)
-            row = conn.execute(
-                "SELECT * FROM products WHERE serial = ? AND tenant_id = ?",
-                (serial, tenant_id),
-            ).fetchone()
+        row = conn.execute(
+            "SELECT * FROM products WHERE serial = ? AND tenant_id = ?",
+            (serial, tenant_id),
+        ).fetchone()
         return dict(row) if row else None
 
 def record_scan(serial: str, tenant_id: str, latitude: float, longitude: float) -> Dict[str, Any]:
+    tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
+    if (
+        isinstance(latitude, bool) or isinstance(longitude, bool)
+        or not isinstance(latitude, (int, float)) or not isinstance(longitude, (int, float))
+        or not math.isfinite(float(latitude)) or not math.isfinite(float(longitude))
+        or not -90 <= latitude <= 90 or not -180 <= longitude <= 180
+    ):
+        raise ValueError("scan coordinates must be finite latitude/longitude values")
     with get_conn() as conn:
-        conn.execute(
+        product = conn.execute(
+            "SELECT 1 FROM products WHERE serial = ? AND tenant_id = ?",
+            (serial, tenant_id),
+        ).fetchone()
+        if product is None:
+            raise ValueError("product does not exist for this tenant")
+        cursor = conn.execute(
             "INSERT INTO scan_events (serial, tenant_id, latitude, longitude, scanned_at) VALUES (?, ?, ?, ?, ?)",
-            (serial, tenant_id, latitude, longitude, _now()),
+            (serial, tenant_id, float(latitude), float(longitude), _now()),
         )
-    return get_scan_history(serial, tenant_id)[0]
+        row_id = getattr(cursor, "lastrowid", None)
+        if row_id is not None:
+            row = conn.execute(
+                "SELECT * FROM scan_events WHERE id = ? AND tenant_id = ?",
+                (row_id, tenant_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM scan_events WHERE serial = ? AND tenant_id = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (serial, tenant_id),
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("scan event could not be read after insertion")
+        return dict(row)
 
 
 def get_scan_history(serial: str, tenant_id: str, limit: int = 200) -> List[Dict[str, Any]]:
-    """Scoped by (serial, tenant_id) - the same tenant-isolation pattern used
-    everywhere else in this project: a caller can't see another tenant's
-    scan history for a serial even if they guess a valid one."""
+    """Return scan history only for the authenticated tenant and valid bounds."""
+    tenant_id = validate_tenant_id(tenant_id)
+    if not isinstance(serial, str) or not serial or len(serial) > 128:
+        raise ValueError("serial must be a non-empty string of at most 128 characters")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("limit must be between 1 and 200")
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM scan_events WHERE serial = ? AND tenant_id = ? ORDER BY id DESC LIMIT ?",
