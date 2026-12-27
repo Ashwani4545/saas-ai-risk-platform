@@ -30,6 +30,18 @@ def test_baseline_migration_creates_schema_and_records_version():
     ).fetchone()
     assert index is not None
     assert "tenant_id, id DESC" in index["sql"]
+    scan_index = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' "
+        "AND name='idx_scan_events_tenant_serial_id_desc'"
+    ).fetchone()
+    assert scan_index is not None
+    assert "tenant_id, serial, id DESC" in scan_index["sql"]
+    worker_index = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' "
+        "AND name='idx_notification_outbox_worker_due'"
+    ).fetchone()
+    assert worker_index is not None
+    assert "status, next_attempt_at, processing_started_at" in worker_index["sql"]
 
 
 def test_migrations_are_idempotent():
