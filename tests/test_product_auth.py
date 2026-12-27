@@ -620,3 +620,37 @@ def test_product_lookup_applies_tenant_predicate():
 
     assert db.get_product(serial, "tenant_1")["tenant_id"] == "tenant_1"
     assert db.get_product(serial, "tenant_2") is None
+
+
+
+def test_product_database_read_requires_tenant_argument():
+    import inspect
+
+    assert inspect.signature(db.get_product).parameters["tenant_id"].default is inspect.Parameter.empty
+
+
+def test_record_scan_rejects_product_owned_by_another_tenant():
+    serial = "PRD-CROSS-TENANT-SCAN-REJECT"
+    db.create_product(serial, "tenant_1", "Tenant One Product")
+
+    import pytest
+    with pytest.raises(ValueError, match="does not exist for this tenant"):
+        db.record_scan(serial, "tenant_2", DELHI[0], DELHI[1])
+
+    assert db.get_scan_history(serial, "tenant_1") == []
+    assert db.get_scan_history(serial, "tenant_2") == []
+
+
+def test_record_scan_rejects_invalid_coordinates_and_history_limits():
+    serial = "PRD-INVALID-SCAN-INPUT"
+    db.create_product(serial, "tenant_1", "Test Product")
+
+    import pytest
+    with pytest.raises(ValueError, match="coordinates"):
+        db.record_scan(serial, "tenant_1", float("nan"), 10.0)
+    with pytest.raises(ValueError, match="coordinates"):
+        db.record_scan(serial, "tenant_1", True, 10.0)
+    with pytest.raises(ValueError, match="limit"):
+        db.get_scan_history(serial, "tenant_1", -1)
+    with pytest.raises(ValueError, match="limit"):
+        db.get_scan_history(serial, "tenant_1", 201)
