@@ -24,6 +24,12 @@ def test_baseline_migration_creates_schema_and_records_version():
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='auth_sessions'"
     ).fetchone() is not None
+    index = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' "
+        "AND name='idx_predictions_tenant_id_desc'"
+    ).fetchone()
+    assert index is not None
+    assert "tenant_id, id DESC" in index["sql"]
 
 
 def test_migrations_are_idempotent():
