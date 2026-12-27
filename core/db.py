@@ -596,11 +596,16 @@ def rotate_api_key(tenant_id: str, fingerprint: str) -> Optional[str]:
         return None
     replacement = f"rsk_{secrets.token_urlsafe(32)}"
     with get_conn() as conn:
-        old = conn.execute(
+        select_sql = (
             "SELECT permissions, rate_limit, expires_at FROM api_keys "
-            "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL",
-            (tenant_id, fingerprint),
-        ).fetchone()
+            "WHERE tenant_id = ? AND substr(api_key, 8, 16) = ? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at > ?)"
+        )
+        if _is_postgres():
+            # Serialize concurrent rotations so only one caller can replace
+            # an active key; the second transaction then observes revocation.
+            select_sql += " FOR UPDATE"
+        old = conn.execute(select_sql, (tenant_id, fingerprint, _now())).fetchone()
         if old is None:
             return None
         conn.execute(
