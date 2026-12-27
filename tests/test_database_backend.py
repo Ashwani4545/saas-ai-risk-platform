@@ -52,6 +52,7 @@ class _FakeConnection:
         self.commits = 0
         self.rollbacks = 0
         self.closed = 0
+        self.fail_commit = False
 
     def execute(self, query, params=()):
         self.executed.append((query, params))
@@ -59,6 +60,8 @@ class _FakeConnection:
 
     def commit(self):
         self.commits += 1
+        if self.fail_commit:
+            raise RuntimeError("commit failed")
 
     def rollback(self):
         self.rollbacks += 1
@@ -117,4 +120,21 @@ def test_get_conn_commits_postgres_transaction_on_success(monkeypatch):
 
     assert raw.commits == 1
     assert raw.rollbacks == 0
+    assert raw.closed == 1
+
+
+
+def test_get_conn_rolls_back_when_postgres_commit_fails(monkeypatch):
+    raw = _FakeConnection()
+    raw.fail_commit = True
+    wrapped = _PostgresConnection(raw)
+    monkeypatch.setattr(db, "_is_postgres", lambda: True)
+    monkeypatch.setattr(db, "_connect", lambda: wrapped)
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        with db.get_conn():
+            pass
+
+    assert raw.commits == 1
+    assert raw.rollbacks == 1
     assert raw.closed == 1
