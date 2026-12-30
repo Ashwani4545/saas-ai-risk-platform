@@ -1,6 +1,6 @@
 # Core API
 psycopg[binary,pool]>=3.3.10
-fastapi>=0.162.5
+fastapi>=0.168.5
 uvicorn>=0.54.0
 pydantic>=2.14.4
 
