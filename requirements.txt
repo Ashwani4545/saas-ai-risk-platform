@@ -1,5 +1,5 @@
 # Core API
-psycopg[binary,pool]>=3.3.10
+psycopg[binary,pool]>=3.3.11
 fastapi>=0.162.5
 uvicorn>=0.54.0
 pydantic>=2.14.4
