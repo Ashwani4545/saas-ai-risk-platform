@@ -20,7 +20,7 @@ faiss-cpu>=1.16.1
 qrcode>=8.3.1
 
 # Messaging
-kafka-python>=2.0.2
+kafka-python>=3.0.13
 
 # Monitoring
 prometheus-client>=0.27.0
