@@ -67,7 +67,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Notify Slack about new high-severity alerts
         if: success() && steps.scan.outputs.new_alert_count != '0' && env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@v2
+        uses: slackapi/slack-github-action@v4
         with:
           webhook: ${{ env.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
